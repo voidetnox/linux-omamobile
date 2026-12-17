@@ -459,7 +459,10 @@
 		status = "disabled";
 
 		wifi@0,0 {
-			/* Chip id not read on a caiman: komodo's, node disabled. */
+			/*
+			 * BCM4390 b1, PCI 14e4:4438, as read by Google's driver
+			 * on a caiman. Firmware: brcm/brcmfmac4390b1-pcie.google,zumapro-caiman.*
+			 */
 			compatible = "pci14e4,4438";
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
 			brcm,board-type = "google,zumapro-caiman";
