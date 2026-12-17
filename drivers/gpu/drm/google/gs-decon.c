@@ -230,9 +230,29 @@ static const struct drm_display_mode gs_decon_modes[] = {
 	.type = DRM_MODE_TYPE_DRIVER,					\
 }
 
-static const struct drm_display_mode tegu_decon_modes[] = {
+/*
+ * The Pixel 9 Pro (caiman) at 1280x2856, the bootloader's 60 Hz only. Google's
+ * caiman DTS gives the size and the DSI clock but no porches; these are
+ * tegu's, and DECON only needs the active size and the totals.
+ */
+#define CAIMAN_DECON_MODE(hz) {						\
+	.clock = (1280 + 32 + 12 + 16) * (2856 + 12 + 4 + 15) * (hz) / 1000, \
+	.hdisplay = 1280,						\
+	.hsync_start = 1280 + 32,					\
+	.hsync_end = 1280 + 32 + 12,					\
+	.htotal = 1280 + 32 + 12 + 16,					\
+	.vdisplay = 2856,						\
+	.vsync_start = 2856 + 12,					\
+	.vsync_end = 2856 + 12 + 4,					\
+	.vtotal = 2856 + 12 + 4 + 15,					\
+	.type = DRM_MODE_TYPE_DRIVER,					\
+}
+
+/* Runs of one size: the scanout size picks the run at probe. */
+static const struct drm_display_mode zumapro_decon_modes[] = {
 	TEGU_DECON_MODE(60),
 	TEGU_DECON_MODE(120),
+	CAIMAN_DECON_MODE(60),
 };
 
 /*
@@ -299,8 +319,8 @@ static const struct gs_decon_soc_data gs101_decon_data = {
 };
 
 static const struct gs_decon_soc_data zumapro_decon_data = {
-	.modes = tegu_decon_modes,
-	.num_modes = ARRAY_SIZE(tegu_decon_modes),
+	.modes = zumapro_decon_modes,
+	.num_modes = ARRAY_SIZE(zumapro_decon_modes),
 	.image_size_reg = 0x001c,
 	.source_offset_reg = 0x0018,
 	.shadow_update_mask = SHD_REG_UP_REQ_FLIP(0x3fff),
@@ -334,6 +354,8 @@ struct gs_decon {
 
 	struct device *dev;
 	const struct gs_decon_soc_data *soc;
+	const struct drm_display_mode *modes;
+	unsigned int num_modes;
 	void __iomem *regs;
 	void __iomem *dma;
 	int irq_fs;
@@ -459,6 +481,7 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 	u32 src = readl(dc->dma + RDMA_SRC_SIZE);
 	u32 addr = readl(dc->dma + RDMA_BASEADDR_Y8);
 	u32 source_width, source_height;
+	unsigned int i;
 
 	if ((global & run) != run) {
 		dev_err(dc->dev, "DECON is not running in command mode (GLOBAL_CON 0x%08x)\n",
@@ -466,6 +489,7 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 		return -ENODEV;
 	}
 
+	dc->num_modes = 0;
 	dc->width = size & 0x3fff;
 	dc->height = (size >> 16) & 0x3fff;
 	if (dc->soc->separate_source_height) {
@@ -477,8 +501,18 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 	}
 	/* the source width is the stride in pixels */
 	dc->pitch = source_width * 4;
-	if (dc->width != dc->soc->modes[0].hdisplay ||
-	    dc->height != dc->soc->modes[0].vdisplay ||
+	/* the modes of the scanout's size: a run of equal-sized entries */
+	dc->modes = NULL;
+	for (i = 0; i < dc->soc->num_modes; i++) {
+		const struct drm_display_mode *m = &dc->soc->modes[i];
+
+		if (m->hdisplay != dc->width || m->vdisplay != dc->height)
+			continue;
+		if (!dc->modes)
+			dc->modes = m;
+		dc->num_modes++;
+	}
+	if (!dc->modes ||
 	    source_height != dc->height || dc->pitch < dc->width * 4) {
 		dev_err(dc->dev, "unexpected scanout size %ux%u (source %ux%u)\n",
 			dc->width, dc->height, source_width, source_height);
@@ -895,10 +929,10 @@ static unsigned int gs_decon_mode_hz(struct gs_decon *dc,
 {
 	int i;
 
-	for (i = 0; i < dc->soc->num_modes; i++)
-		if (drm_mode_equal(mode, &dc->soc->modes[i]) &&
-		    drm_mode_vrefresh(&dc->soc->modes[i]) <= dc->max_hz)
-			return drm_mode_vrefresh(&dc->soc->modes[i]);
+	for (i = 0; i < dc->num_modes; i++)
+		if (drm_mode_equal(mode, &dc->modes[i]) &&
+		    drm_mode_vrefresh(&dc->modes[i]) <= dc->max_hz)
+			return drm_mode_vrefresh(&dc->modes[i]);
 
 	return 0;
 }
@@ -1131,13 +1165,13 @@ static int gs_decon_connector_get_modes(struct drm_connector *connector)
 	struct gs_decon *dc = drm_to_decon(connector->dev);
 	int i, count = 0;
 
-	for (i = 0; i < dc->soc->num_modes; i++) {
-		unsigned int hz = drm_mode_vrefresh(&dc->soc->modes[i]);
+	for (i = 0; i < dc->num_modes; i++) {
+		unsigned int hz = drm_mode_vrefresh(&dc->modes[i]);
 		struct drm_display_mode *mode;
 
 		if (hz > dc->max_hz)
 			continue;
-		mode = drm_mode_duplicate(connector->dev, &dc->soc->modes[i]);
+		mode = drm_mode_duplicate(connector->dev, &dc->modes[i]);
 		if (!mode)
 			break;
 		if (hz == dc->max_hz)
@@ -1146,8 +1180,8 @@ static int gs_decon_connector_get_modes(struct drm_connector *connector)
 		drm_mode_probed_add(connector, mode);
 		count++;
 	}
-	connector->display_info.width_mm = dc->soc->modes[0].width_mm;
-	connector->display_info.height_mm = dc->soc->modes[0].height_mm;
+	connector->display_info.width_mm = dc->modes[0].width_mm;
+	connector->display_info.height_mm = dc->modes[0].height_mm;
 
 	return count;
 }
