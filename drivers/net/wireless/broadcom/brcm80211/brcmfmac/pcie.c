@@ -858,26 +858,28 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
 
 
 /*
- * The BCM4389 and the BCM4398 after it are reset, told the host is ready and
- * serviced the way Broadcom's driver does for its multi-backplane chips.
+ * The BCM4389 and the BCM4398 and BCM4390 after it are reset, told the host is
+ * ready and serviced the way Broadcom's driver does for its multi-backplane chips.
  */
 static bool brcmf_pcie_is_4389_family(struct brcmf_pciedev_info *devinfo)
 {
 	return devinfo->pdev->device == BRCM_PCIE_4389_DEVICE_ID ||
+	       devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID ||
 	       devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID;
 }
 
 /*
- * Chips with several backplane power domains (the BCM4389 and BCM4398) power the
- * ARM/backplane and MAC domains down unless the host asks for them, and
- * a chip reset drops the host's requests. Backplane accesses to a domain
- * that is off fault, and read back as 0xffffffff.
+ * Chips with several backplane power domains (the BCM4389, BCM4390 and
+ * BCM4398) power the ARM/backplane and MAC domains down unless the host asks
+ * for them, and a chip reset drops the host's requests. Backplane accesses
+ * to a domain that is off fault, and read back as 0xffffffff.
  */
 static u32 brcmf_pcie_srpwr_domains(struct brcmf_pciedev_info *devinfo)
 {
 	switch (devinfo->pdev->device) {
 	case BRCM_PCIE_4389_DEVICE_ID:
 		return BRCMF_PCIE_SRPWR_DMN_ALL;
+	case BRCM_PCIE_4390_DEVICE_ID:
 	case BRCM_PCIE_4398_DEVICE_ID:
 		/* and the scan MAC and SAQM domains (si_srpwr_domain_all_mask()) */
 		return BRCMF_PCIE_SRPWR_DMN_ALL | BRCMF_PCIE_SRPWR_DMN4_MACSCAN |
