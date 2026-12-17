@@ -325,13 +325,14 @@
 &pinctrl_hsi2 {
 	status = "okay";
 
+	/* Stock's cfg_wlanen: output, no pull, lowest drive. */
 	caiman_wlan_reg_on_pins: wlan-reg-on-pins {
 		samsung,pins = "gph3-4";
-		samsung,pin-function = <2>;
+		samsung,pin-function = <1>;
 		samsung,pin-pud = <0>;
 		samsung,pin-con-pdn = <3>;
 		samsung,pin-pud-pdn = <0>;
-		samsung,pin-drv = <2>;
+		samsung,pin-drv = <0>;
 	};
 };
 
