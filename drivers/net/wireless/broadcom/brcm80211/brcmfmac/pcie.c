@@ -82,6 +82,8 @@ BRCMF_FW_CLM_DEF(4389C1, "brcmfmac4389c1-pcie");
 BRCMF_FW_CLM_DEF(4383, "brcmfmac4383-pcie");
 /* BCM4398 rev 3, d0 (Pixel 8 Pro): the owner's firmware set */
 BRCMF_FW_CLM_DEF(4398D0, "brcmfmac4398d0-pcie");
+/* BCM4390 rev 5, b1 (Pixel 9 Pro): the owner's firmware set */
+BRCMF_FW_CLM_DEF(4390B1, "brcmfmac4390b1-pcie");
 BRCMF_FW_CLM_DEF(54591, "brcmfmac54591-pcie");
 
 /* firmware config files */
@@ -126,6 +128,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 	BRCMF_FW_ENTRY(BRCM_CC_4389_CHIP_ID, 0xFFFFFFFF, 4389C1),
 	BRCMF_FW_ENTRY(BRCM_CC_4383_CHIP_ID, 0xFFFFFFFF, 4383),
 	BRCMF_FW_ENTRY(BRCM_CC_4398_CHIP_ID, 0xFFFFFFF8, 4398D0),
+	BRCMF_FW_ENTRY(BRCM_CC_4390_CHIP_ID, 0xFFFFFFE0, 4390B1), /* revision ID 5 */
 };
 
 #define BRCMF_PCIE_FW_UP_TIMEOUT		5000 /* msec */
