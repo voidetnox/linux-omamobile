@@ -361,6 +361,7 @@ struct gs_decon {
 	int irq_fs;
 	int irq_fd;
 	u32 int_en_boot;
+	u32 int_en_extra_boot;
 	bool irqs_on;
 	u32 trig_con_boot;
 	bool trigger_started;
@@ -415,6 +416,11 @@ struct gs_decon {
 	u32 frame_count_start;
 	unsigned int storm;
 	ktime_t storm_start;
+	atomic_t unhandled;
+	ktime_t unhandled_start;
+	bool irqs_stuck;
+	bool first_fs;
+	bool first_fd;
 	bool kms;
 };
 
@@ -544,6 +550,42 @@ static void gs_decon_storm_check(struct gs_decon *dc)
 	}
 }
 
+/*
+ * A line that stays up with nothing in INT_PEND makes the handlers return
+ * IRQ_NONE for ever, and storm_check() is only reached for a pending bit.
+ * Count those too, and mask the block instead of hanging the CPU in hardirq.
+ */
+static void gs_decon_unhandled(struct gs_decon *dc, const char *which, u32 pend)
+{
+	ktime_t now = ktime_get();
+
+	if (ktime_ms_delta(now, READ_ONCE(dc->unhandled_start)) >= 1000) {
+		WRITE_ONCE(dc->unhandled_start, now);
+		atomic_set(&dc->unhandled, 0);
+	}
+	if (atomic_inc_return(&dc->unhandled) <= GS_DECON_IRQ_STORM ||
+	    xchg(&dc->irqs_stuck, true))
+		return;
+
+	disable_irq_nosync(dc->irq_fs);
+	disable_irq_nosync(dc->irq_fd);
+	writel(dc->int_en_boot, dc->regs + DECON_INT_EN);
+	dev_err(dc->dev,
+		"%s interrupt raised with nothing pending, INT_PEND 0x%08x INT_PEND_EXTRA 0x%08x INT_EN_EXTRA 0x%08x, disabling the interrupts\n",
+		which, pend, readl(dc->regs + DECON_INT_PEND_EXTRA),
+		readl(dc->regs + DECON_INT_EN_EXTRA));
+}
+
+static void gs_decon_first_irq(struct gs_decon *dc, bool *seen,
+			       const char *which, u32 pend)
+{
+	if (stage >= GS_DECON_STAGE_KMS || *seen)
+		return;
+	*seen = true;
+	dev_info(dc->dev, "first %s interrupt: INT_PEND 0x%08x INT_PEND_EXTRA 0x%08x\n",
+		 which, pend, readl(dc->regs + DECON_INT_PEND_EXTRA));
+}
+
 static void gs_decon_send_event_locked(struct gs_decon *dc)
 {
 	struct drm_device *drm = &dc->drm;
@@ -594,8 +636,11 @@ static irqreturn_t gs_decon_fs_irq(int irq, void *data)
 	struct gs_decon *dc = data;
 	u32 pend = readl(dc->regs + DECON_INT_PEND);
 
-	if (!(pend & INT_PEND_FRAME_START))
+	gs_decon_first_irq(dc, &dc->first_fs, "frame start", pend);
+	if (!(pend & INT_PEND_FRAME_START)) {
+		gs_decon_unhandled(dc, "frame start", pend);
 		return IRQ_NONE;
+	}
 
 	/* write-one-to-clear, only our bit */
 	writel(INT_PEND_FRAME_START, dc->regs + DECON_INT_PEND);
@@ -627,8 +672,11 @@ static irqreturn_t gs_decon_fd_irq(int irq, void *data)
 	struct gs_decon *dc = data;
 	u32 pend = readl(dc->regs + DECON_INT_PEND);
 
-	if (!(pend & INT_PEND_FRAME_DONE))
+	gs_decon_first_irq(dc, &dc->first_fd, "frame done", pend);
+	if (!(pend & INT_PEND_FRAME_DONE)) {
+		gs_decon_unhandled(dc, "frame done", pend);
 		return IRQ_NONE;
+	}
 
 	writel(INT_PEND_FRAME_DONE, dc->regs + DECON_INT_PEND);
 
@@ -1372,14 +1420,23 @@ static int gs_decon_irqs_on(struct gs_decon *dc)
 		return ret;
 
 	dc->int_en_boot = readl(dc->regs + DECON_INT_EN);
+	dc->int_en_extra_boot = readl(dc->regs + DECON_INT_EN_EXTRA);
+	dc->unhandled_start = ktime_get();
 	dc->start = ktime_get();
 	dc->storm_start = dc->start;
 	dc->frame_count_start = readl(dc->regs + DECON_FRAME_COUNT);
 	dc->fs_count = 0;
 	dc->fd_count = 0;
 
-	dev_info(dc->dev, "enabling frame start/done interrupts (INT_EN 0x%08x)\n",
-		 dc->int_en_boot);
+	dev_info(dc->dev, "enabling frame start/done interrupts (INT_EN 0x%08x, INT_EN_EXTRA 0x%08x)\n",
+		 dc->int_en_boot, dc->int_en_extra_boot);
+	/*
+	 * The master bit also lets the extra sources through, and the
+	 * bootloader leaves some of them enabled: we handle none of them.
+	 */
+	writel(0, dc->regs + DECON_INT_EN_EXTRA);
+	writel(readl(dc->regs + DECON_INT_PEND_EXTRA),
+	       dc->regs + DECON_INT_PEND_EXTRA);
 	writel(INT_PEND_FRAME_START | INT_PEND_FRAME_DONE,
 	       dc->regs + DECON_INT_PEND);
 	writel(dc->int_en_boot | INT_EN | INT_EN_FRAME_START | INT_EN_FRAME_DONE,
@@ -1395,6 +1452,7 @@ static void gs_decon_irqs_off(struct gs_decon *dc)
 		return;
 
 	writel(dc->int_en_boot, dc->regs + DECON_INT_EN);
+	writel(dc->int_en_extra_boot, dc->regs + DECON_INT_EN_EXTRA);
 	writel(INT_PEND_FRAME_START | INT_PEND_FRAME_DONE,
 	       dc->regs + DECON_INT_PEND);
 	dc->irqs_on = false;
