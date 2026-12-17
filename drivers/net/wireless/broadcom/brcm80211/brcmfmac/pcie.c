@@ -2405,7 +2405,8 @@ static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo)
 {
 	u32 flags2;
 
-	if (devinfo->pdev->device != BRCM_PCIE_4398_DEVICE_ID ||
+	if ((devinfo->pdev->device != BRCM_PCIE_4390_DEVICE_ID &&
+	     devinfo->pdev->device != BRCM_PCIE_4398_DEVICE_ID) ||
 	    !devinfo->shared.tcm_base_address)
 		return;
 
