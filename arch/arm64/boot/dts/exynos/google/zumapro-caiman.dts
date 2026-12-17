@@ -3,8 +3,9 @@
  * Google Pixel 9 Pro (caiman) board identification.
  *
  * Derived from komodo, the closest board. Boot, storage, display and USB2
- * paths and the touchscreen are described here. Type-C, WLAN and GPU devices
- * remain disabled. Everything not measured on a caiman is komodo's value.
+ * paths, the touchscreen and the GPU are described here. Type-C and WLAN
+ * devices remain disabled. Everything not measured on a caiman is komodo's
+ * value.
  */
 
 /dts-v1/;
@@ -122,15 +123,57 @@
 
 	caiman_gpu_opp: opp-table-gpu {
 		compatible = "operating-points-v2";
-		status = "disabled";
 
 		opp-150000000 {
 			opp-hz = /bits/ 64 <150000000>;
-			opp-suspend;
 		};
 
 		opp-302000000 {
 			opp-hz = /bits/ 64 <302000000>;
+		};
+
+		opp-337000000 {
+			opp-hz = /bits/ 64 <337000000>;
+		};
+
+		opp-376000000 {
+			opp-hz = /bits/ 64 <376000000>;
+		};
+
+		opp-419000000 {
+			opp-hz = /bits/ 64 <419000000>;
+		};
+
+		opp-467000000 {
+			opp-hz = /bits/ 64 <467000000>;
+		};
+
+		opp-521000000 {
+			opp-hz = /bits/ 64 <521000000>;
+		};
+
+		opp-580000000 {
+			opp-hz = /bits/ 64 <580000000>;
+		};
+
+		opp-649000000 {
+			opp-hz = /bits/ 64 <649000000>;
+		};
+
+		opp-723000000 {
+			opp-hz = /bits/ 64 <723000000>;
+		};
+
+		opp-807000000 {
+			opp-hz = /bits/ 64 <807000000>;
+		};
+
+		opp-850000000 {
+			opp-hz = /bits/ 64 <850000000>;
+		};
+
+		opp-890000000 {
+			opp-hz = /bits/ 64 <890000000>;
 		};
 	};
 };
@@ -267,6 +310,10 @@
 };
 
 &cmu_apm {
+	status = "okay";
+};
+
+&cmu_g3d {
 	status = "okay";
 };
 
@@ -477,5 +524,5 @@
 		 <&cmu_g3d CLK_GOUT_G3D_COREGROUP>,
 		 <&cmu_g3d CLK_GOUT_G3D_STACKS>;
 	operating-points-v2 = <&caiman_gpu_opp>;
-	status = "disabled";
+	status = "okay";
 };
