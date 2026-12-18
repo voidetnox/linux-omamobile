@@ -180,6 +180,9 @@ properties:
         maxItems: 1
       ap2cp-dump-noti-gpios:
         maxItems: 1
+      ap2cp-partial-rst-n-gpios:
+        maxItems: 1
+        description: the S5400's partial reset; its firmware stays up only while it is high
       cp2ap-cp-wrst-gpios:
         maxItems: 1
       cp2ap-ps-hold-gpios:

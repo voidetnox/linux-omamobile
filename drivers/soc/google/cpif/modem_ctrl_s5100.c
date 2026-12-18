@@ -1092,6 +1092,9 @@ static int power_on_cp(struct modem_ctl *mc)
 
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_DUMP_NOTI], 0, 0);
+	/* The S5400's main firmware resets itself ~0.2 s after ONLINE while it is low */
+	if (mc->cp_gpio[CP_GPIO_AP2CP_PARTIAL_RST_N].valid)
+		mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_PARTIAL_RST_N], 1, 0);
 
 	/* Clear shared memory */
 	init_ctrl_msg(&mld->ap2cp_msg);
@@ -2335,6 +2338,7 @@ static int s5100_get_pdata(struct modem_ctl *mc, struct modem_data *pdata)
 	mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP].label = "AP2CP_WAKEUP";
 	mc->cp_gpio[CP_GPIO_AP2CP_DUMP_NOTI].label = "AP2CP_DUMP_NOTI";
 	mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE].label = "AP2CP_AP_ACTIVE";
+	mc->cp_gpio[CP_GPIO_AP2CP_PARTIAL_RST_N].label = "AP2CP_PARTIAL_RST_N";
 #if !IS_ENABLED(CONFIG_CP_WRESET_WA)
 	mc->cp_gpio[CP_GPIO_AP2CP_CP_WRST_N].label = "AP2CP_CP_WRST_N";
 	mc->cp_gpio[CP_GPIO_CP2AP_CP_WRST_N].label = "CP2AP_CP_WRST_N";
@@ -2350,6 +2354,7 @@ static int s5100_get_pdata(struct modem_ctl *mc, struct modem_data *pdata)
 	mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP].node_name = "ap2cp-wakeup";
 	mc->cp_gpio[CP_GPIO_AP2CP_DUMP_NOTI].node_name = "ap2cp-dump-noti";
 	mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE].node_name = "ap2cp-pda-active";
+	mc->cp_gpio[CP_GPIO_AP2CP_PARTIAL_RST_N].node_name = "ap2cp-partial-rst-n";
 #if !IS_ENABLED(CONFIG_CP_WRESET_WA)
 	mc->cp_gpio[CP_GPIO_AP2CP_CP_WRST_N].node_name = "ap2cp-cp-wrst";
 	mc->cp_gpio[CP_GPIO_CP2AP_CP_WRST_N].node_name = "cp2ap-cp-wrst";
@@ -2413,6 +2418,8 @@ static int s5100_get_pdata(struct modem_ctl *mc, struct modem_data *pdata)
 
 	/* validate */
 	for (i = 0; i < CP_GPIO_MAX; i++) {
+		if (i == CP_GPIO_AP2CP_PARTIAL_RST_N)
+			continue;
 		if (!mc->cp_gpio[i].valid) {
 			mif_err("Missing some of GPIOs\n");
 			return -EINVAL;
