@@ -873,9 +873,25 @@ static void __iomem *cp_child_map_bus(struct pci_bus *bus, unsigned int devfn,
 	return cp->cfg + where;
 }
 
+static u8 cp_ep_msi_cap(struct gs201_pcie_cp *cp)
+{
+	u8 pos = readb(cp->cfg + PCI_CAPABILITY_LIST) & ~3;
+	int ttl = 48;
+
+	while (pos >= 0x40 && ttl--) {
+		if (readb(cp->cfg + pos + PCI_CAP_LIST_ID) == PCI_CAP_ID_MSI)
+			return pos;
+		pos = readb(cp->cfg + pos + PCI_CAP_LIST_NEXT) & ~3;
+	}
+
+	return 0;
+}
+
 static int cp_cfg_read(struct pci_bus *bus, unsigned int devfn, int where,
 		       int size, u32 *val)
 {
+	u8 msi;
+
 	struct gs201_pcie_cp *cp = bus->sysdata;
 	unsigned long flags;
 	bool xfer;
@@ -891,6 +907,17 @@ static int cp_cfg_read(struct pci_bus *bus, unsigned int devfn, int where,
 	if (xfer)
 		cp_elbi_write(cp, CP_ELBI_APP_XFER_PENDING, 1);
 	ret = pci_generic_config_read(bus, devfn, where, size, val);
+	/*
+	 * The modem offers one MSI vector but signals up to 16: Google's
+	 * exynos_pcie_rc_rd_other_conf() reports 16, as here.
+	 */
+	if (ret == PCIBIOS_SUCCESSFUL && !pci_is_root_bus(bus) && size == 2 &&
+	    (where & 0xff) >= 0x40 && cp->cfg_ep_ok) {
+		msi = cp_ep_msi_cap(cp);
+		if (msi && where == msi + PCI_MSI_FLAGS &&
+		    !(*val & PCI_MSI_FLAGS_QMASK))
+			*val |= 0x4 << 1;
+	}
 	if (xfer)
 		cp_elbi_write(cp, CP_ELBI_APP_XFER_PENDING, 0);
 	raw_spin_unlock_irqrestore(&cp->cfg_lock, flags);
