@@ -1942,6 +1942,47 @@ out:
 EXPORT_SYMBOL_GPL(gs201_pcie_cp_poweron);
 
 /**
+ * gs201_pcie_cp_pmic_warm_reset() - run the modem PMIC's warm reset sequence
+ *
+ * Stock's CPIF runs it after the power-on edges; here the link only trains
+ * once it has run. Refused unless the module was loaded with allow_hw=1.
+ *
+ * Return: 0, -ENODEV if the link driver is unbound or has no "google,cp-pmic",
+ * -EPERM without allow_hw, -EPROBE_DEFER if the SPMI slave is not bound, or
+ * the error of the failed write.
+ */
+int gs201_pcie_cp_pmic_warm_reset(void)
+{
+	struct gs201_pcie_cp *cp = cp_get();
+	int ret;
+
+	if (!cp)
+		return -ENODEV;
+	ret = allow_hw ? cp_pmic_warm_reset(cp) : -EPERM;
+	cp_put(cp);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gs201_pcie_cp_pmic_warm_reset);
+
+/**
+ * gs201_pcie_cp_s5910_on() - run the S5910 clock buffer's turn-on sequence
+ *
+ * Return: as gs201_pcie_cp_pmic_warm_reset(), for "google,cp-clk-buffer".
+ */
+int gs201_pcie_cp_s5910_on(void)
+{
+	struct gs201_pcie_cp *cp = cp_get();
+	int ret;
+
+	if (!cp)
+		return -ENODEV;
+	ret = allow_hw ? cp_s5910_on(cp) : -EPERM;
+	cp_put(cp);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gs201_pcie_cp_s5910_on);
+
+/**
  * gs201_pcie_cp_poweroff() - take the modem link down, keeping the bus
  *
  * PME_Turn_Off, then PERST#, LTSSM off, a controller reset, the PHY
