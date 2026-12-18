@@ -614,6 +614,9 @@ static int cp_spmi_write_step(struct gs201_pcie_cp *cp, unsigned int sid,
 	return -ENODEV;
 }
 
+#define CP_PMIC_POLL_MS	10
+#define CP_PMIC_WAIT_MS	500
+
 /*
  * pmic_warm_reset_sequence(): each write is tried twice, 2 ms apart, then
  * waits its own delay; the first failure ends it. The OTP version is read
@@ -625,7 +628,8 @@ static int cp_pmic_warm_reset(struct gs201_pcie_cp *cp)
 	struct cp_spmi_step steps[CP_SPMI_SEQ_MAX];
 	struct spmi_device *sdev;
 	unsigned int i, count, retry;
-	u32 otp_reg, otp;
+	u32 otp_reg, otp, probe_reg;
+	bool have_otp;
 	int ret;
 
 	sdev = cp_spmi_get(cp, CP_PMIC);
@@ -635,8 +639,22 @@ static int cp_pmic_warm_reset(struct gs201_pcie_cp *cp)
 	ret = cp_spmi_seq(cp, sdev, "warm_reset_seq", order, steps, &count);
 	if (ret)
 		goto out;
-	if (!of_property_read_u32(sdev->dev.of_node, "pmic-otp-reg", &otp_reg) &&
-	    !cp_spmi_read(sdev, otp_reg, &otp))
+	have_otp = !of_property_read_u32(sdev->dev.of_node, "pmic-otp-reg", &otp_reg);
+	probe_reg = have_otp ? otp_reg : steps[0].reg;
+
+	/* The PMIC powers up after the edges; stock's reset path runs later */
+	for (i = 0; i <= CP_PMIC_WAIT_MS; i += CP_PMIC_POLL_MS) {
+		if (!cp_spmi_read(sdev, probe_reg, &otp))
+			break;
+		msleep(CP_PMIC_POLL_MS);
+	}
+	if (i > CP_PMIC_WAIT_MS) {
+		dev_err(cp->dev, "PMIC does not answer within %u ms\n", CP_PMIC_WAIT_MS);
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+	dev_info(cp->dev, "PMIC answers after %u ms\n", i);
+	if (have_otp)
 		dev_info(cp->dev, "PMIC OTP version %#x (reg %#x)\n", otp, otp_reg);
 
 	for (i = 0; i < count; i++) {
