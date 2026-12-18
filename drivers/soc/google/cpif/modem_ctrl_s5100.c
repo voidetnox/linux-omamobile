@@ -24,6 +24,7 @@
 #include <linux/time.h>
 #include <linux/timer.h>
 #include <linux/panic_notifier.h>
+#include <linux/soc/google/gs201-pcie-cp.h>
 #if IS_ENABLED(CONFIG_S5910)
 #include <linux/s5910.h>
 #endif
@@ -958,6 +959,13 @@ static int register_pcie(struct link_device *ld)
 	return 0;
 }
 
+/* -ENODEV: no link driver or no PMIC phandle (tegu), nothing to run */
+static void pmic_seq_log(const char *what, int ret)
+{
+	if (ret != -ENODEV)
+		mif_info("%s: %d\n", what, ret);
+}
+
 static void gpio_power_off_cp(struct modem_ctl *mc)
 {
 #if IS_ENABLED(CONFIG_CP_WRESET_WA)
@@ -967,6 +975,13 @@ static void gpio_power_off_cp(struct modem_ctl *mc)
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], 1, 10);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], 0, 0);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_NRESET], 0, 0);
+
+	/* Turn on the S5910 clock buffer after AP resets CP, as stock */
+	if (mc->cp_ever_powered_on) {
+		udelay(10);
+		pmic_seq_log("S5910 on", gs201_pcie_cp_s5910_on());
+		udelay(200);
+	}
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_CP_WRST_N], 0, 0);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_CP_PWR], 0, 30);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_PM_WRST_N], 0, 50);
@@ -976,6 +991,7 @@ static void gpio_power_off_cp(struct modem_ctl *mc)
 static void gpio_power_offon_cp(struct modem_ctl *mc)
 {
 	gpio_power_off_cp(mc);
+	mc->cp_ever_powered_on = true;
 
 #if IS_ENABLED(CONFIG_CP_WRESET_WA)
 	udelay(50);
@@ -1083,6 +1099,8 @@ static int power_on_cp(struct modem_ctl *mc)
 
 	print_mc_state(mc);
 	gpio_power_offon_cp(mc);
+	/* Not in stock: caiman's link only trains after the PMIC warm reset */
+	pmic_seq_log("PMIC warm reset", gs201_pcie_cp_pmic_warm_reset());
 	mif_info("GPIO status after S5100 Power on\n");
 	print_mc_state(mc);
 
@@ -1211,6 +1229,7 @@ static int power_reset_dump_cp(struct modem_ctl *mc, bool silent)
 		gpio_power_offon_cp(mc);
 	else
 		gpio_power_wreset_cp(mc);
+	pmic_seq_log("PMIC warm reset", gs201_pcie_cp_pmic_warm_reset());
 
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
 	print_mc_state(mc);
@@ -1244,6 +1263,7 @@ static int power_reset_cp(struct modem_ctl *mc)
 	}
 
 	gpio_power_offon_cp(mc);
+	pmic_seq_log("PMIC warm reset", gs201_pcie_cp_pmic_warm_reset());
 	print_mc_state(mc);
 
 	mif_info("---\n");
