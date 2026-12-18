@@ -1102,8 +1102,6 @@ static int power_on_cp(struct modem_ctl *mc)
 
 	print_mc_state(mc);
 	gpio_power_offon_cp(mc);
-	/* Not in stock: caiman's link only trains after the PMIC warm reset */
-	pmic_seq_log("PMIC warm reset", gs201_pcie_cp_pmic_warm_reset());
 	mif_info("GPIO status after S5100 Power on\n");
 	print_mc_state(mc);
 
