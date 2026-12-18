@@ -66,6 +66,12 @@ enum cp_boot_mode {
 	CP_BOOT_REQ_CP_RAM_LOGGING = 5,
 	CP_BOOT_MODE_MANUAL = 7,
 	CP_BOOT_EXT_BAAW = 11,
+	CP_BOOT_MODE_NORMAL_BL1 = 32,
+	CP_BOOT_MODE_NORMAL_BOOTLOADER,
+	CP_BOOT_MODE_DUMP_BL1,
+	CP_BOOT_MODE_DUMP_BOOTLOADER,
+	CP_BOOT_MODE_DUMP_PARTIAL,
+	CP_BOOT_MODE_DUMP_WARM,
 	MAX_CP_BOOT_MODE
 };
 struct boot_mode {
@@ -548,6 +554,8 @@ struct modemctl_ops {
 	int (*silent_reset)(struct modem_ctl *mc);
 
 	int (*start_normal_boot)(struct modem_ctl *mc);
+	int (*start_normal_boot_bl1)(struct modem_ctl *mc);
+	int (*start_normal_boot_bootloader)(struct modem_ctl *mc);
 	int (*complete_normal_boot)(struct modem_ctl *mc);
 
 	int (*trigger_cp_crash)(struct modem_ctl *mc);
