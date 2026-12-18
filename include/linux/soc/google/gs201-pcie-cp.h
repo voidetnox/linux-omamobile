@@ -32,6 +32,8 @@ struct gs201_pcie_cp_event {
 
 #if IS_ENABLED(CONFIG_PCIE_GS201_CP)
 int gs201_pcie_cp_poweron(unsigned int speed);
+int gs201_pcie_cp_pmic_warm_reset(void);
+int gs201_pcie_cp_s5910_on(void);
 void gs201_pcie_cp_poweroff(void);
 bool gs201_pcie_cp_link_ok(void);
 int gs201_pcie_cp_doorbell(void __iomem *addr, u32 val, u32 *readback);
@@ -48,6 +50,8 @@ void gs201_pcie_cp_prepare_recovery(void);
 void gs201_pcie_cp_dump(void);
 #else
 static inline int gs201_pcie_cp_poweron(unsigned int speed) { return -ENODEV; }
+static inline int gs201_pcie_cp_pmic_warm_reset(void) { return -ENODEV; }
+static inline int gs201_pcie_cp_s5910_on(void) { return -ENODEV; }
 static inline void gs201_pcie_cp_poweroff(void) { }
 static inline bool gs201_pcie_cp_link_ok(void) { return false; }
 static inline int gs201_pcie_cp_doorbell(void __iomem *addr, u32 val,
