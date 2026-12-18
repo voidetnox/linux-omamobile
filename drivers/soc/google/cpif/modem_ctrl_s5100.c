@@ -1423,6 +1423,36 @@ static void debug_cp_rom_boot_img(struct mem_link_device *mld)
 	mif_err("img_content:%s\n", str);
 }
 
+static int check_boot_status(struct modem_ctl *mc, unsigned int count, bool check_bl1)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	u32 want = check_bl1 ? BOOT_STAGE_BL1_DOWNLOAD_DONE_MASK : BOOT_STAGE_5400_DONE_MASK;
+	unsigned int cnt = 0;
+	u32 val, otp_ver, sub_boot_stage;
+
+	do {
+		/* ensure that CP updates the value */
+		msleep(20);
+
+		val = ioread32(mld->msi_reg_base + offsetof(struct msi_reg_type, boot_stage));
+		otp_ver = ioread32(mld->msi_reg_base + offsetof(struct msi_reg_type, otp_version));
+		sub_boot_stage = ioread32(mld->msi_reg_base +
+					  offsetof(struct msi_reg_type, sub_boot_stage));
+		mif_info_limited("boot_stage: %X sub_boot_stage: %X otp_version: %X (cnt %d)\n",
+				 val, sub_boot_stage, otp_ver, cnt);
+		if (val == want) {
+			mif_info("boot_stage == 0x%X (cnt %d)\n", val, cnt);
+			if (cnt == 0)
+				msleep(20);
+			return 0;
+		}
+	} while (++cnt < count);
+
+	mif_err("ERR! boot_stage == 0x%X, want 0x%X (cnt %d)\n", val, want, cnt);
+	return -EFAULT;
+}
+
 static int start_normal_boot(struct modem_ctl *mc)
 {
 	struct link_device *ld = get_current_link(mc->bootd);
@@ -1446,7 +1476,7 @@ static int start_normal_boot(struct modem_ctl *mc)
 
 	change_modem_state(mc, STATE_BOOTING);
 
-	mif_info("Disable phone actvie interrupt.\n");
+	mif_info("Disable phone active interrupt.\n");
 	mif_disable_irq(&mc->cp_gpio_irq[CP_GPIO_IRQ_CP2AP_CP_ACTIVE]);
 
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
@@ -1499,6 +1529,121 @@ static int start_normal_boot(struct modem_ctl *mc)
 status_error:
 	if (ret < 0) {
 		mif_err("ERR! check_cp_status fail (err %d)\n", ret);
+		if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE)
+			debug_cp_rom_boot_img(mld);
+		if (cpif_wake_lock_active(mc->ws))
+			cpif_wake_unlock(mc->ws);
+
+		return ret;
+	}
+
+	mif_info("---\n");
+	return 0;
+}
+
+/* The S5400 ROM takes BL1 first; boot_stage then reports BL1 downloaded. */
+static int start_normal_boot_bl1(struct modem_ctl *mc)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	int ret = 0;
+
+	mif_info("+++\n");
+
+	if (init_control_messages(mc))
+		mif_err("Failed to initialize control messages\n");
+
+	/* 2cp dump WA */
+	if (timer_pending(&mld->crash_ack_timer))
+		timer_delete(&mld->crash_ack_timer);
+	atomic_set(&mld->forced_cp_crash, 0);
+
+	mif_info("Set link mode to LINK_MODE_BOOT.\n");
+
+	if (ld->link_prepare_normal_boot)
+		ld->link_prepare_normal_boot(ld, mc->bootd);
+
+	change_modem_state(mc, STATE_BOOTING);
+
+	mif_info("Disable phone active interrupt.\n");
+	mif_disable_irq(&mc->cp_gpio_irq[CP_GPIO_IRQ_CP2AP_CP_ACTIVE]);
+
+	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
+	mc->phone_state = STATE_BOOTING;
+
+	if (ld->link_start_normal_boot) {
+		mif_info("link_start_normal_boot\n");
+		ld->link_start_normal_boot(ld, mc->iod);
+	}
+
+	ret = modem_ctrl_check_offset_data(mc);
+	if (ret) {
+		mif_err("modem_ctrl_check_offset_data() error:%d\n", ret);
+		return ret;
+	}
+
+	if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE) {
+		ret = register_pcie(ld);
+		if (ret < 0) {
+			mif_err("ERR! no PCIe endpoint for the ROM boot (err %d)\n", ret);
+			goto status_error;
+		}
+		if (mc->s51xx_pdev && mc->pcie_registered)
+			set_cp_rom_boot_img(mld);
+
+		ret = check_boot_status(mc, 200, true);
+	}
+
+status_error:
+	if (ret < 0) {
+		mif_err("ERR! check_boot_status fail (err %d)\n", ret);
+		if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE)
+			debug_cp_rom_boot_img(mld);
+		if (cpif_wake_lock_active(mc->ws))
+			cpif_wake_unlock(mc->ws);
+
+		return ret;
+	}
+
+	mif_info("---\n");
+	return 0;
+}
+
+static int start_normal_boot_bootloader(struct modem_ctl *mc)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	int ret = 0;
+	int val;
+
+	mif_info("+++\n");
+
+	if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE) {
+		if (mc->s51xx_pdev && mc->pcie_registered)
+			set_cp_rom_boot_img(mld);
+
+		ret = check_boot_status(mc, 200, false);
+		if (ret < 0)
+			goto status_error;
+
+		iowrite32(0, mld->msi_reg_base + offsetof(struct msi_reg_type, boot_stage));
+		val = (int)ioread32(mld->msi_reg_base +
+				    offsetof(struct msi_reg_type, boot_stage));
+		mif_info("Clear boot_stage == 0x%X\n", val);
+
+		s5100_poweroff_pcie(mc, false);
+
+		ret = check_cp_status(mc, 200, false);
+		if (ret < 0)
+			goto status_error;
+
+		/* LINK_MODE_MAX_SPEED_BOOTING: same Gen/width as the normal path's main link */
+		s5100_poweron_pcie(mc, false);
+	}
+
+status_error:
+	if (ret < 0) {
+		mif_err("ERR! boot status fail (err %d)\n", ret);
 		if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE)
 			debug_cp_rom_boot_img(mld);
 		if (cpif_wake_lock_active(mc->ws))
@@ -2149,6 +2294,8 @@ static void s5100_get_ops(struct modem_ctl *mc)
 	mc->ops.silent_reset = silent_reset_cp;
 
 	mc->ops.start_normal_boot = start_normal_boot;
+	mc->ops.start_normal_boot_bl1 = start_normal_boot_bl1;
+	mc->ops.start_normal_boot_bootloader = start_normal_boot_bootloader;
 	mc->ops.complete_normal_boot = complete_normal_boot;
 
 	mc->ops.start_dump_boot = start_dump_boot;

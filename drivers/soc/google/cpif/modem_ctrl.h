@@ -19,6 +19,14 @@ struct msi_reg_type {
 	u32 img_addr_lo;
 	u32 img_addr_hi;
 	u32 img_size;
+	/* S5400 only */
+	u32 otp_version;
+	u32 unused[3];
+	u32 flag_cafe;
+	u32 sub_boot_stage;
+	u32 db_loop_cnt;
+	u32 db_received;
+	u32 boot_size;
 };
 
 enum boot_stage_bit {
@@ -38,6 +46,30 @@ enum boot_stage_bit {
 	/* Not documented but the it is the last stage */
 	BOOT_STAGE_DONE_BIT,
 };
+
+enum boot_stage_bit_s5400 {
+	BOOT_STAGE_5400_ROM_BIT,
+	BOOT_STAGE_5400_PCI_LINKUP_START_BIT,
+	BOOT_STAGE_5400_PCI_LTSSM_DISABLE_BIT,
+	BOOT_STAGE_5400_PCI_PHY_INIT_DONE_BIT,
+	BOOT_STAGE_5400_PCI_DBI_DONE_BIT,
+	BOOT_STAGE_5400_PCI_MSI_START_BIT,
+	BOOT_STAGE_5400_PCI_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PSP_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1B_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_DONE_BIT,
+	BOOT_STAGE_5400_BL1_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT,
+	BOOT_STAGE_5400_RESERVED_BIT,
+	/* Not documented, but this is the last stage */
+	BOOT_STAGE_5400_DONE_BIT,
+};
+
+#define BOOT_STAGE_5400_DONE_MASK	(BIT(BOOT_STAGE_5400_DONE_BIT + 1) - 1)
+#define BOOT_STAGE_BL1_DOWNLOAD_DONE_MASK \
+	(BIT(BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT + 1) - 1)
 
 /* Every bits of boot_stage_bit are filled */
 #define BOOT_STAGE_DONE_MASK	(BIT(BOOT_STAGE_DONE_BIT + 1) - 1)
