@@ -131,6 +131,22 @@ properties:
       SYSREG_HSI1 and its PCIe shareability (I/O coherency) register.
       Optional on zumapro, whose link then runs without I/O coherency.
 
+  google,cp-pmic:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The modem's PMIC, a slave of a bit-banged SPMI bus
+      (google,bitbang-spmi-controller). Its "warm_reset_seq" property lists
+      the steps (register, value, delay in ms) of Google's warm reset, and
+      "pmic-otp-reg" the register holding the OTP version. Only the debugfs
+      steps use it.
+
+  google,cp-clk-buffer:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The modem's S5910 clock buffer, a slave of the same bus. Its
+      "s5910,on_seq" property lists the steps (delay in ms, register, value)
+      of Google's turn-on sequence. Only the debugfs steps use it.
+
   modem:
     type: object
     additionalProperties: false

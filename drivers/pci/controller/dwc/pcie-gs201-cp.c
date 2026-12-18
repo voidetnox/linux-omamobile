@@ -44,6 +44,15 @@
  *              a later link_up and atu, it re-arms MSI on the same bus
  *   link_down  PERST#, LTSSM off, controller soft power reset, PHY
  *              power-down, then the PHY isolated again in the PMU
+ *   spmi_read <sid> <reg>
+ *              one register of the modem's PMIC or its S5910 clock buffer
+ *              (the slaves "google,cp-pmic" and "google,cp-clk-buffer" name),
+ *              within stock's read tables; the value is logged
+ *   spmi_write <sid> <reg> <val>
+ *              one step of stock's PMIC warm reset or S5910 turn-on sequence
+ *   pmic_warm_reset
+ *              stock's PMIC warm reset sequence (after the power-on edges)
+ *   s5910_on   stock's S5910 turn-on sequence (the modem held in reset)
  *
  * The modem driver takes the same steps through gs201_pcie_cp_poweron() and
  * friends (include/linux/soc/google/gs201-pcie-cp.h), which stand in for the
@@ -106,6 +115,7 @@
 #include <linux/seq_file.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/google/gs201-pcie-cp.h>
+#include <linux/spmi.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
 
@@ -397,6 +407,312 @@ static void cp_power_on(struct gs201_pcie_cp *cp)
 	cp_line(cp, CP_NRESET, 1, 10);
 	cp_line(cp, CP_WRST_N, 1, 0);
 	cp->cp_powered = true;
+}
+
+/*
+ * The modem's PMIC and its S5910 clock buffer, on a bit-banged SPMI bus.
+ * Stock's CPIF writes sequences to both around the power-on (modem_ctrl_s5400
+ * power_on_cp(): s5910_turn_on_sequence() with the modem held in reset, only
+ * once the modem has been powered before, and pmic_warm_reset_sequence()
+ * after the power-on edges; google-modules/soc/gs cp_pmic.c, s5910.c). The
+ * sequences are stock's, read from the two SPMI slaves' nodes; the debugfs
+ * steps below run them, or one read, one at a time, and nothing writes
+ * without a step. Writes are limited to the pairs of those sequences, reads
+ * to the registers stock's regmaps allow.
+ */
+#define CP_SPMI_SEQ_MAX		16	/* steps */
+#define CP_S5910_LPM_REG	0x20e	/* stock logs it around the on sequence */
+
+enum cp_spmi_slave {
+	CP_PMIC,
+	CP_S5910,
+};
+
+struct cp_spmi_range {
+	u16 first, last;
+};
+
+/* stock's regmap read tables (cp_pmic.c, s5910.c) */
+static const struct cp_spmi_range cp_pmic_rd[] = {
+	{ 0x030e, 0x067d },
+};
+
+static const struct cp_spmi_range cp_s5910_rd[] = {
+	{ 0x0000, 0x0008 }, { 0x0190, 0x0194 }, { 0x0200, 0x0201 },
+	{ 0x0207, 0x0207 }, { 0x0209, 0x0209 }, { 0x020a, 0x020e },
+	{ 0x0211, 0x0244 }, { 0x0275, 0x029a },
+};
+
+struct cp_spmi_step {
+	u32 delay_ms;
+	u32 reg;
+	u32 val;
+};
+
+static const char * const cp_spmi_phandle[] = {
+	[CP_PMIC] = "google,cp-pmic",
+	[CP_S5910] = "google,cp-clk-buffer",
+};
+
+/* Return: the slave with a reference to drop with put_device(), or an error */
+static struct spmi_device *cp_spmi_get(struct gs201_pcie_cp *cp,
+				       enum cp_spmi_slave which)
+{
+	struct device_node *np;
+	struct spmi_device *sdev = NULL;
+
+	if (!IS_ENABLED(CONFIG_SPMI))
+		return ERR_PTR(-ENODEV);
+
+	np = of_parse_phandle(cp->dev->of_node, cp_spmi_phandle[which], 0);
+	if (!np)
+		return ERR_PTR(-ENODEV);
+	if (of_device_is_available(np))
+		sdev = spmi_find_device_by_of_node(np);
+	of_node_put(np);
+
+	return sdev ?: ERR_PTR(-EPROBE_DEFER);	/* its controller is not bound */
+}
+
+static int cp_spmi_read(struct spmi_device *sdev, u32 reg, u32 *val)
+{
+	u8 b;
+	int ret = spmi_ext_register_readl(sdev, reg, &b, 1);
+
+	if (!ret)
+		*val = b;
+	return ret;
+}
+
+/*
+ * Stock's steps from a slave's property, three cells a step; @order gives
+ * the cell positions of the delay (ms), the register and the value.
+ */
+static int cp_spmi_seq(struct gs201_pcie_cp *cp, struct spmi_device *sdev,
+		       const char *prop, const unsigned int order[3],
+		       struct cp_spmi_step *steps, unsigned int *count)
+{
+	struct device_node *np = sdev->dev.of_node;
+	u32 cells[CP_SPMI_SEQ_MAX * 3];
+	int n = of_property_count_u32_elems(np, prop);
+	unsigned int i;
+	int ret;
+
+	if (n <= 0 || n % 3 || n > ARRAY_SIZE(cells)) {
+		dev_err(cp->dev, "%pOF: no usable %s (%d cells)\n", np, prop, n);
+		return -EINVAL;
+	}
+	ret = of_property_read_u32_array(np, prop, cells, n);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < n / 3; i++) {
+		steps[i].delay_ms = cells[i * 3 + order[0]];
+		steps[i].reg = cells[i * 3 + order[1]];
+		steps[i].val = cells[i * 3 + order[2]];
+		if (steps[i].reg > U16_MAX || steps[i].val > U8_MAX)
+			return -ERANGE;
+	}
+	*count = n / 3;
+
+	return 0;
+}
+
+/* spmi_read <sid> <reg>: one register of the PMIC or the clock buffer */
+static int cp_spmi_read_step(struct gs201_pcie_cp *cp, unsigned int sid,
+			     u32 reg)
+{
+	static const struct {
+		enum cp_spmi_slave which;
+		const struct cp_spmi_range *rd;
+		unsigned int n;
+	} slaves[] = {
+		{ CP_PMIC, cp_pmic_rd, ARRAY_SIZE(cp_pmic_rd) },
+		{ CP_S5910, cp_s5910_rd, ARRAY_SIZE(cp_s5910_rd) },
+	};
+	unsigned int i, j;
+	int ret = -ENODEV;
+	u32 val;
+
+	for (i = 0; i < ARRAY_SIZE(slaves); i++) {
+		struct spmi_device *sdev = cp_spmi_get(cp, slaves[i].which);
+
+		if (IS_ERR(sdev)) {
+			ret = PTR_ERR(sdev);
+			continue;
+		}
+		if (sdev->usid != sid) {
+			put_device(&sdev->dev);
+			continue;
+		}
+		ret = -EACCES;
+		for (j = 0; j < slaves[i].n; j++)
+			if (reg >= slaves[i].rd[j].first &&
+			    reg <= slaves[i].rd[j].last)
+				ret = 0;
+		if (!ret)
+			ret = cp_spmi_read(sdev, reg, &val);
+		put_device(&sdev->dev);
+		if (!ret)
+			dev_info(cp->dev, "spmi sid %u reg %#x = %#x\n", sid, reg, val);
+		return ret;
+	}
+
+	return ret;
+}
+
+/* Is (reg, val) a step of one of stock's writing sequences of @sdev? */
+static bool cp_spmi_write_allowed(struct gs201_pcie_cp *cp,
+				  enum cp_spmi_slave which,
+				  struct spmi_device *sdev, u32 reg, u32 val)
+{
+	static const unsigned int pmic_order[3] = { 2, 0, 1 };	/* reg val delay */
+	static const unsigned int s5910_order[3] = { 0, 1, 2 };	/* delay reg val */
+	struct cp_spmi_step steps[CP_SPMI_SEQ_MAX];
+	unsigned int i, count;
+
+	if (which == CP_PMIC ? cp_spmi_seq(cp, sdev, "warm_reset_seq", pmic_order,
+					   steps, &count) :
+			       cp_spmi_seq(cp, sdev, "s5910,on_seq", s5910_order,
+					   steps, &count))
+		return false;
+	for (i = 0; i < count; i++)
+		if (steps[i].reg == reg && steps[i].val == val)
+			return true;
+
+	return false;
+}
+
+/* spmi_write <sid> <reg> <val>: one step of a stock sequence, by hand */
+static int cp_spmi_write_step(struct gs201_pcie_cp *cp, unsigned int sid,
+			      u32 reg, u32 val)
+{
+	enum cp_spmi_slave which;
+
+	for (which = CP_PMIC; which <= CP_S5910; which++) {
+		struct spmi_device *sdev = cp_spmi_get(cp, which);
+		u8 b = val;
+		int ret;
+
+		if (IS_ERR(sdev))
+			continue;
+		if (sdev->usid != sid) {
+			put_device(&sdev->dev);
+			continue;
+		}
+		if (reg > U16_MAX || val > U8_MAX ||
+		    !cp_spmi_write_allowed(cp, which, sdev, reg, val))
+			ret = -EACCES;
+		else
+			ret = spmi_ext_register_writel(sdev, reg, &b, 1);
+		put_device(&sdev->dev);
+		if (!ret)
+			dev_info(cp->dev, "spmi sid %u reg %#x <- %#x\n", sid, reg, val);
+		return ret;
+	}
+
+	return -ENODEV;
+}
+
+/*
+ * pmic_warm_reset_sequence(): each write is tried twice, 2 ms apart, then
+ * waits its own delay; the first failure ends it. The OTP version is read
+ * first, as the CPIF logs it.
+ */
+static int cp_pmic_warm_reset(struct gs201_pcie_cp *cp)
+{
+	static const unsigned int order[3] = { 2, 0, 1 };	/* reg val delay */
+	struct cp_spmi_step steps[CP_SPMI_SEQ_MAX];
+	struct spmi_device *sdev;
+	unsigned int i, count, retry;
+	u32 otp_reg, otp;
+	int ret;
+
+	sdev = cp_spmi_get(cp, CP_PMIC);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+
+	ret = cp_spmi_seq(cp, sdev, "warm_reset_seq", order, steps, &count);
+	if (ret)
+		goto out;
+	if (!of_property_read_u32(sdev->dev.of_node, "pmic-otp-reg", &otp_reg) &&
+	    !cp_spmi_read(sdev, otp_reg, &otp))
+		dev_info(cp->dev, "PMIC OTP version %#x (reg %#x)\n", otp, otp_reg);
+
+	for (i = 0; i < count; i++) {
+		u8 b = steps[i].val;
+
+		for (retry = 0; retry < 2; retry++) {
+			ret = spmi_ext_register_writel(sdev, steps[i].reg, &b, 1);
+			if (!ret)
+				break;
+			msleep(2);
+		}
+		if (ret) {
+			dev_err(cp->dev, "PMIC reg %#x <- %#x: %d\n", steps[i].reg,
+				steps[i].val, ret);
+			goto out;
+		}
+		dev_info(cp->dev, "PMIC reg %#x <- %#x\n", steps[i].reg, steps[i].val);
+		if (steps[i].delay_ms)
+			msleep(steps[i].delay_ms);
+	}
+	dev_info(cp->dev, "PMIC warm reset sequence done\n");
+out:
+	put_device(&sdev->dev);
+	return ret;
+}
+
+/*
+ * s5910_turn_on_sequence(), between the two LPM mode reads the CPIF logs:
+ * each step waits its delay, then writes and reads back (three tries).
+ */
+static int cp_s5910_on(struct gs201_pcie_cp *cp)
+{
+	static const unsigned int order[3] = { 0, 1, 2 };	/* delay reg val */
+	struct cp_spmi_step steps[CP_SPMI_SEQ_MAX];
+	struct spmi_device *sdev;
+	unsigned int i, count, retry;
+	u32 val, back;
+	int ret;
+
+	sdev = cp_spmi_get(cp, CP_S5910);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+
+	ret = cp_spmi_seq(cp, sdev, "s5910,on_seq", order, steps, &count);
+	if (ret)
+		goto out;
+	if (!cp_spmi_read(sdev, CP_S5910_LPM_REG, &val))
+		dev_info(cp->dev, "S5910 DCXO LPM mode %#x\n", val);
+
+	for (i = 0; i < count; i++) {
+		u8 b = steps[i].val;
+
+		if (steps[i].delay_ms)
+			msleep(steps[i].delay_ms);
+		for (retry = 0; retry < 3; retry++) {
+			ret = spmi_ext_register_writel(sdev, steps[i].reg, &b, 1);
+			if (!ret)
+				ret = cp_spmi_read(sdev, steps[i].reg, &back);
+			if (!ret && back != steps[i].val)
+				ret = -EIO;
+			if (!ret)
+				break;
+		}
+		if (ret) {
+			dev_err(cp->dev, "S5910 reg %#x <- %#x: %d\n", steps[i].reg,
+				steps[i].val, ret);
+			goto out;
+		}
+		dev_info(cp->dev, "S5910 reg %#x <- %#x\n", steps[i].reg, steps[i].val);
+	}
+	udelay(200);
+	if (!cp_spmi_read(sdev, CP_S5910_LPM_REG, &val))
+		dev_info(cp->dev, "S5910 DCXO LPM mode %#x\n", val);
+out:
+	put_device(&sdev->dev);
+	return ret;
 }
 
 static void cp_set_iocc(struct gs201_pcie_cp *cp, bool enable)
@@ -1952,8 +2268,9 @@ static ssize_t cp_ctl_write(struct file *file, const char __user *ubuf,
 			    size_t len, loff_t *ppos)
 {
 	struct gs201_pcie_cp *cp = file_inode(file)->i_private;
-	char buf[32], *cmd;
-	unsigned int speed = 1;
+	char buf[64], *cmd;
+	unsigned int speed = 1, sid;
+	u32 reg, val;
 	int ret = 0;
 
 	if (!allow_hw)
@@ -2002,6 +2319,20 @@ static ssize_t cp_ctl_write(struct file *file, const char __user *ubuf,
 		ret = cp->atu_done ? cp_read_id(cp) : -ENOLINK;
 	} else if (!strcmp(cmd, "bus")) {
 		ret = cp_bus(cp);
+	} else if (!strncmp(cmd, "spmi_read ", 10)) {
+		if (sscanf(cmd, "spmi_read %u %i", &sid, &reg) != 2)
+			ret = -EINVAL;
+		else
+			ret = cp_spmi_read_step(cp, sid, reg);
+	} else if (!strncmp(cmd, "spmi_write ", 11)) {
+		if (sscanf(cmd, "spmi_write %u %i %i", &sid, &reg, &val) != 3)
+			ret = -EINVAL;
+		else
+			ret = cp_spmi_write_step(cp, sid, reg, val);
+	} else if (!strcmp(cmd, "pmic_warm_reset")) {
+		ret = cp_pmic_warm_reset(cp);
+	} else if (!strcmp(cmd, "s5910_on")) {
+		ret = cp_s5910_on(cp);
 	} else {
 		ret = -EINVAL;
 	}

@@ -407,6 +407,7 @@ config PCIE_GS201_CP
 	tristate "Google gs201 and zumapro PCIe for the modem (bring-up)"
 	depends on ARCH_EXYNOS || COMPILE_TEST
 	depends on OF && PCI_MSI && HAVE_ARM_SMCCC
+	depends on SPMI || SPMI=n
 	select PCIE_DW
 	select EXYNOS_PMU
 	select MFD_SYSCON
