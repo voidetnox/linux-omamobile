@@ -199,7 +199,7 @@ MODULE_PARM_DESC(watch_lines, "Log every edge on the modem's cp2ap lines, with i
 #define CP_PERST_DELAY_US		18000	/* modem: 18-20 ms, Wi-Fi 20 */
 #define CP_LINK_POLL_US			10
 #define CP_LINK_TIMEOUT_US		48000
-#define CP_LINK_TRIES			3
+#define CP_LINK_TRIES			10	/* stock establish_link: the S5400 ROM trains late */
 #define CP_SPEED_SETTLE_US		3000	/* Gen1 -> Gen3 change */
 #define CP_SETTLE_POLL_US		10
 #define CP_SETTLE_TIMEOUT_US		48000	/* Google: MAX_TIMEOUT polls */
