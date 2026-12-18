@@ -1579,15 +1579,15 @@ static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 	if (cp->sysreg)
 		cp_set_iocc(cp, true);
 
-	if (cp->num_lanes == 2) {
-		val = dw_pcie_readl_dbi(pci, PCIE_PORT_LINK_CONTROL);
-		val = (val & ~PORT_LINK_MODE_MASK) | PORT_LINK_MODE_2_LANES;
-		dw_pcie_writel_dbi(pci, PCIE_PORT_LINK_CONTROL, val);
-		val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
-		val = (val & ~PORT_LOGIC_LINK_WIDTH_MASK) |
-		      PORT_LOGIC_LINK_WIDTH_2_LANES;
-		dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
-	}
+	/* Always set: the reset value trains x2 even when the PHY is set up for x1 */
+	val = dw_pcie_readl_dbi(pci, PCIE_PORT_LINK_CONTROL);
+	val = (val & ~PORT_LINK_MODE_MASK) | (cp->num_lanes == 2 ?
+	      PORT_LINK_MODE_2_LANES : PORT_LINK_MODE_1_LANES);
+	dw_pcie_writel_dbi(pci, PCIE_PORT_LINK_CONTROL, val);
+	val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
+	val = (val & ~PORT_LOGIC_LINK_WIDTH_MASK) | (cp->num_lanes == 2 ?
+	      PORT_LOGIC_LINK_WIDTH_2_LANES : PORT_LOGIC_LINK_WIDTH_1_LANES);
+	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
 
 	return 0;
 }
