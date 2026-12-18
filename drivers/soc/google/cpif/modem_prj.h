@@ -611,6 +611,8 @@ struct modem_ctl {
 	struct device *s5910_dev;
 #endif
 
+	bool cp_ever_powered_on;
+
 	enum modem_state phone_state;
 
 	/* spin lock for each modem_ctl instance */
