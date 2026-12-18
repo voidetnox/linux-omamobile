@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/spmi/google,bitbang-spmi-controller.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SPMI controller bit-banged on two GPIOs
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description: |
+  An SPMI bus master that drives the clock and data lines from two GPIOs.
+  The Pixel 9 Pro's modem PMIC and its S5910 clock buffer sit on such a bus.
+  Child nodes are the slaves, with the slave ID as in spmi.yaml (<ID SPMI_USID>); their
+  properties belong to the slave's own binding.
+
+properties:
+  $nodename:
+    pattern: "^spmi(@.*)?$"
+
+  compatible:
+    const: google,bitbang-spmi-controller
+
+  "#address-cells":
+    const: 2
+
+  "#size-cells":
+    const: 0
+
+  clk-gpios:
+    maxItems: 1
+
+  dat-gpios:
+    maxItems: 1
+
+  delay_us:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 100
+    description: Half of a clock period, in microseconds.
+
+patternProperties:
+  "@[0-9a-f]$":
+    type: object
+    description: A slave, up to 16.
+    properties:
+      reg:
+        items:
+          - items:
+              - minimum: 0
+                maximum: 0xf
+              - const: 0
+    required:
+      - reg
+
+required:
+  - compatible
+  - "#address-cells"
+  - "#size-cells"
+  - clk-gpios
+  - dat-gpios
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        compatible = "google,bitbang-spmi-controller";
+        #address-cells = <2>;
+        #size-cells = <0>;
+        clk-gpios = <&gpa3 2 GPIO_ACTIVE_HIGH>;
+        dat-gpios = <&gpa3 3 GPIO_ACTIVE_HIGH>;
+        delay_us = <10>;
+
+        pmic@0 {
+            reg = <0 SPMI_USID>;
+        };
+    };
