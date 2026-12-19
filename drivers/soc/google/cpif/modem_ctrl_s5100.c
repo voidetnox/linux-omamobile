@@ -61,6 +61,17 @@ static struct modem_ctl *g_mc;
 
 static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off);
 
+/*
+ * Link power-down cycling hangs gs201 after thousands of cycles: while the CP
+ * is online its sleep requests run the whole handshake except the PHY off.
+ */
+static bool keep_link = true;
+module_param(keep_link, bool, 0644);
+MODULE_PARM_DESC(keep_link, "Keep the PCIe PHY up across the CP's sleep requests while it is online (default: on)");
+
+/* The CP sleeps (pcie_powered_on is false) but the PHY is still up. */
+static bool link_held;
+
 static int s5100_reboot_handler(struct notifier_block *nb,
 				    unsigned long l, void *p)
 {
@@ -113,7 +124,7 @@ static void pcie_clean_dislink(struct modem_ctl *mc)
 	}
 #endif
 
-	if (mc->pcie_powered_on)
+	if (mc->pcie_powered_on || link_held)
 		s5100_poweroff_pcie(mc, true);
 
 	if (!mc->pcie_powered_on)
@@ -1907,13 +1918,14 @@ static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off)
 	struct mem_link_device *mld = to_mem_link_device(ld);
 	bool force_crash = false;
 	bool in_pcie_recovery = false;
+	bool hold_link;
 	unsigned long flags;
 
 	mutex_lock(&mc->pcie_onoff_lock);
 	mutex_lock(&mc->pcie_check_lock);
 	mif_debug("+++\n");
 
-	if (!mc->pcie_powered_on &&
+	if (!mc->pcie_powered_on && !link_held &&
 			(s51xx_check_pcie_link_status(mc->pcie_ch_num) == 0)) {
 		mif_info("Skip pci power off: already powered off\n");
 		goto exit;
@@ -1968,7 +1980,11 @@ static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off)
 
 	mc->pcie_powered_on = false;
 
-	if (mc->s51xx_pdev != NULL && (mc->phone_state == STATE_ONLINE ||
+	hold_link = keep_link && !force_off && mc->phone_state == STATE_ONLINE;
+
+	if (hold_link) {
+		mif_info("keep_link: PHY stays up, CP sleep handshake only\n");
+	} else if (mc->s51xx_pdev != NULL && (mc->phone_state == STATE_ONLINE ||
 				mc->phone_state == STATE_BOOTING)) {
 		mif_debug("save s5100_status - phone_state:%d\n",
 				mc->phone_state);
@@ -1980,7 +1996,12 @@ static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off)
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], 0, 5);
 	print_mc_state(mc);
 
-	exynos_pcie_poweroff(mc->pcie_ch_num);
+	if (hold_link)
+		link_held = true;
+	else {
+		exynos_pcie_poweroff(mc->pcie_ch_num);
+		link_held = false;
+	}
 
 	if (cpif_wake_lock_active(mc->ws))
 		cpif_wake_unlock(mc->ws);
@@ -2017,6 +2038,7 @@ int s5100_poweron_pcie(struct modem_ctl *mc, bool boot_on)
 	struct link_device *ld;
 	struct mem_link_device *mld;
 	bool force_crash = false;
+	bool was_held;
 	unsigned long flags;
 
 	if (mc == NULL) {
@@ -2052,6 +2074,9 @@ int s5100_poweron_pcie(struct modem_ctl *mc, bool boot_on)
 		goto exit;
 	}
 
+	was_held = link_held && !boot_on &&
+		   s51xx_check_pcie_link_status(mc->pcie_ch_num) != 0;
+
 	if (!cpif_wake_lock_active(mc->ws))
 		cpif_wake_lock(mc->ws);
 
@@ -2070,13 +2095,22 @@ int s5100_poweron_pcie(struct modem_ctl *mc, bool boot_on)
 	if (exynos_pcie_rc_get_cpl_timeout_state(mc->pcie_ch_num))
 		exynos_pcie_set_ready_cto_recovery(mc->pcie_ch_num);
 
-	exynos_pcie_set_msi_ctrl_addr(mc->pcie_ch_num, shm_get_msi_base());
-	if (exynos_pcie_poweron(mc->pcie_ch_num, (boot_on ? 1 : 3), (boot_on ? 1 : 2)) != 0)
-		goto exit;
+	if (was_held) {
+		/* PHY never went down: no relink, no config restore */
+		link_held = false;
+		mc->pcie_powered_on = true;
+	} else {
+		exynos_pcie_set_msi_ctrl_addr(mc->pcie_ch_num, shm_get_msi_base());
+		if (exynos_pcie_poweron(mc->pcie_ch_num, (boot_on ? 1 : 3), (boot_on ? 1 : 2)) != 0)
+			goto exit;
 
-	mc->pcie_powered_on = true;
+		link_held = false;
+		mc->pcie_powered_on = true;
+	}
 
-	if (mc->s51xx_pdev != NULL) {
+	if (was_held) {
+		mif_debug("keep_link: link kept, nothing to restore\n");
+	} else if (mc->s51xx_pdev != NULL) {
 		s51xx_pcie_restore_state(mc->s51xx_pdev, boot_on);
 
 		/* DBG: check MSI sfr setting values */
@@ -2277,7 +2311,7 @@ int s5100_try_gpio_cp_wakeup(struct modem_ctl *mc)
 {
 	if ((mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], false) == 0) &&
 	    (mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false) == 0) &&
-	    (s51xx_check_pcie_link_status(mc->pcie_ch_num) == 0)) {
+	    (link_held || s51xx_check_pcie_link_status(mc->pcie_ch_num) == 0)) {
 		mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], 1, 0);
 		print_mc_state(mc);
 		return 0;
