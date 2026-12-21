@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/google,cm4.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google CM4 AMOLED DSI panel
+
+description:
+  The CM4 is the 1280x2856 command-mode AMOLED panel of the Google Pixel
+  9 Pro. It takes DSC 1.2 compressed pixel data (two slices) over four MIPI
+  DSI lanes with a non-continuous clock, at 1368 Mbit/s per lane, and
+  reports its refresh timing on a tearing effect (TE) line. The bootloader
+  powers and initialises it, so the node has no reset line or supplies.
+
+maintainers:
+  - voidetnox <152998982+voidetnox@users.noreply.github.com>
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: google,cm4
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "google,cm4";
+            reg = <0>;
+        };
+    };
+
+...
