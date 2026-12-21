@@ -710,13 +710,24 @@ static int max77779_parse_model(struct max77779_battery *battery)
 	return 0;
 }
 
+/* Battery current in uA from the gauge's raw register, positive while charging */
+static int max77779_current_ua(struct max77779_battery *battery, u32 raw, int *ua)
+{
+	s64 ibat = div_s64((s64)(s16)raw * 1562500, battery->rsense);
+
+	if (ibat > INT_MAX || ibat < INT_MIN)
+		return -ERANGE;
+	*ua = ibat;
+	return 0;
+}
+
 static int max77779_get_property(struct power_supply *supply,
 				 enum power_supply_property property,
 				 union power_supply_propval *value)
 {
 	struct max77779_battery *battery = power_supply_get_drvdata(supply);
-	s64 ibat;
 	u64 charge;
+	int ibat;
 	u32 status, raw;
 	unsigned int reg;
 	int ret;
@@ -751,6 +762,22 @@ static int max77779_get_property(struct power_supply *supply,
 		return 0;
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		value->strval = "MAX77779";
+		return 0;
+	case POWER_SUPPLY_PROP_POWER_NOW:
+		if (status & MAX77779_ABSENT)
+			return -ENODATA;
+		/* current_now times voltage_now, with the sign of the current */
+		ret = regmap_read(battery->map, MAX77779_CURRENT, &raw);
+		if (ret)
+			return ret;
+		ret = max77779_current_ua(battery, raw, &ibat);
+		if (ret)
+			return ret;
+		ret = regmap_read(battery->map, MAX77779_VCELL, &reg);
+		if (ret)
+			return ret;
+		value->intval = div_s64((s64)ibat * div_u64((u64)reg * 78125, 1000),
+					1000000);
 		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		reg = MAX77779_REPSOC;
@@ -825,9 +852,9 @@ static int max77779_get_property(struct power_supply *supply,
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 	case POWER_SUPPLY_PROP_CURRENT_AVG:
 		/* positive while charging, as power_supply expects */
-		ibat = div_s64((s64)(s16)raw * 1562500, battery->rsense);
-		if (ibat > INT_MAX || ibat < INT_MIN)
-			return -ERANGE;
+		ret = max77779_current_ua(battery, raw, &ibat);
+		if (ret)
+			return ret;
 		value->intval = ibat;
 		break;
 	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG:
@@ -866,6 +893,7 @@ static const enum power_supply_property max77779_properties[] = {
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CURRENT_AVG,
+	POWER_SUPPLY_PROP_POWER_NOW,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
