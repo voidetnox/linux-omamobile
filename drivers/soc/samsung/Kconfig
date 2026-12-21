@@ -89,4 +89,13 @@ config GS201_BCL
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
+
+config CAIMAN_MIF_CAP
+	tristate "Pixel 9 Pro memory rate while awake (bring-up)"
+	depends on ARCH_EXYNOS && OF
+	default n
+	help
+	  Bring-up only, not for merge: sets the memory interface (MIF) rate
+	  through ACPM's clock when the module loads and restores the old
+	  rate when it unloads, to measure what the memory rate costs in heat.
 endif
