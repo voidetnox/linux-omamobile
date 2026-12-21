@@ -1567,7 +1567,24 @@
 			compatible = "google,zumapro-pmu", "google,zuma-pmu";
 			reg = <0x0 0x15460000 0x10000>;
 			#clock-cells = <1>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0x0 0x0 0x15460000 0x10000>;
 			status = "disabled";
+
+			/*
+			 * Stock's pd_bw (pd-bw@15462380, need_smc 0x1a610204).
+			 * BigWave has no driver here, so nothing uses the domain
+			 * and genpd can power it off; the bootloader leaves it on.
+			 */
+			pd_bw: power-domain@2380 {
+				compatible = "google,gs101-pd";
+				reg = <0x2380 0x80>;
+				#power-domain-cells = <0>;
+				label = "bw";
+				samsung,dtzpc = <&dtzpc_bw>;
+				status = "disabled";
+			};
 
 			reboot_mode: reboot-mode {
 				compatible = "syscon-reboot-mode";
@@ -1576,6 +1593,16 @@
 				mode-bootloader = <0xfc>;
 				status = "disabled";
 			};
+		};
+
+		/*
+		 * BigWave's D_TZPC: exynos-pm-domains only needs its address,
+		 * stock's pd_bw need_smc 0x1a610204 minus the 0x204 offset. The
+		 * block has no register-level binding yet, so no compatible.
+		 */
+		dtzpc_bw: tzpc@1a610000 {
+			reg = <0x0 0x1a610000 0x1000>;
+			status = "disabled";
 		};
 
 		/*
