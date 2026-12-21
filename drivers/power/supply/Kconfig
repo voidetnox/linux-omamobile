@@ -482,7 +482,8 @@ config CHARGER_MAX77779
 	  MAX77779 power management IC, found in the Google Pixel 9a, and
 	  to let userspace stop and restart charging. The charger keeps
 	  its own (OTP) charge current and voltage; the driver only reads
-	  them. It also supplies VBUS to a device on the USB port.
+	  them. It sets the input current limit from the USB-C port's
+	  supply, and supplies VBUS to a device on the USB port.
 
 	  The module is named max77779_charger.
 

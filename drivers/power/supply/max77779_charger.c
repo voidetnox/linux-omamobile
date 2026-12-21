@@ -6,9 +6,16 @@
  * it is doing and can stop charging: inhibit-charge puts it in buck-only
  * mode, so the battery is no longer charged and USB powers the system,
  * though with the battery near full the battery still supplies part of the
- * load. For host mode it supplies VBUS (its chgin-otg regulator). Only the
- * mode is written; the interrupt registers (clear on read) are never read,
- * and the state is polled.
+ * load. For host mode it supplies VBUS (its chgin-otg regulator). The
+ * input current limit follows the supply this charger is fed by (the USB-C
+ * port's TCPM: its current_max, i.e. the PD contract or the Type-C Rp
+ * level), up to 3 A, and userspace can set it (0.1-3 A) until the port's
+ * supply next changes. When the port reports no current (a detach, or a
+ * default-Rp source), the chip's own limit is left. The chip goes back to
+ * its 500 mA reset value after an input re-detection, so the poll puts the
+ * limit back. Only the mode and the input limit are written; the
+ * interrupt registers (clear on read) are never read, and the state is
+ * polled.
  *
  * Register fields from Google's driver (google-modules/bms at 183509aff980:
  * max77779_charger.c, GPL, and max77779_v20240115_regs.h).
@@ -50,6 +57,8 @@
  * watchdog ends it after 40 s.
  */
 #define MAX77779_OTG_LEFT_MS		45000
+#define MAX77779_ILIM_MIN_UA		100000
+#define MAX77779_ILIM_MAX_UA		3000000
 
 /* CHG_DETAILS_01.CHG_DTLS */
 enum {
@@ -76,6 +85,8 @@ struct max77779_charger {
 	/* found in standby at probe: an OTG session a reset cut short */
 	bool otg_left;
 	unsigned long otg_left_until;
+	/* the input limit asked for, in uA; 0: leave the chip's own */
+	int ilim_ua;
 };
 
 static bool max77779_charger_readable(struct device *dev, unsigned int reg)
@@ -85,7 +96,43 @@ static bool max77779_charger_readable(struct device *dev, unsigned int reg)
 
 static bool max77779_charger_writeable(struct device *dev, unsigned int reg)
 {
-	return reg == MAX77779_CHG_CNFG_00;
+	return reg == MAX77779_CHG_CNFG_00 || reg == MAX77779_CHG_CNFG_09;
+}
+
+/* CHGIN_ILIM: 0 off, 1-3 100 mA, then 125 mA in 25 mA steps */
+static int max77779_ilim_to_ua(unsigned int v)
+{
+	return !v ? 0 : v < 4 ? 100000 : 125000 + (v - 4) * 25000;
+}
+
+static unsigned int max77779_ua_to_ilim(int ua)
+{
+	ua = clamp(ua, MAX77779_ILIM_MIN_UA, MAX77779_ILIM_MAX_UA);
+	return ua < 125000 ? 1 : 4 + (ua - 125000) / 25000;
+}
+
+/* Put the asked-for limit back if the chip has another; under chg->lock. */
+static int max77779_charger_apply_ilim(struct max77779_charger *chg)
+{
+	unsigned int v, want;
+	int ret;
+
+	/* While the boost sources VBUS, CHGIN is no input to limit. */
+	if (!chg->ilim_ua || chg->otg)
+		return 0;
+	want = max77779_ua_to_ilim(chg->ilim_ua);
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09, &v);
+	if (ret)
+		return ret;
+	if (FIELD_GET(MAX77779_CHGIN_ILIM, v) == want)
+		return 0;
+	ret = regmap_update_bits(chg->map, MAX77779_CHG_CNFG_09,
+				 MAX77779_CHGIN_ILIM,
+				 FIELD_PREP(MAX77779_CHGIN_ILIM, want));
+	if (ret)
+		return ret;
+	dev_dbg(chg->dev, "input limit %d uA\n", max77779_ilim_to_ua(want));
+	return 0;
 }
 
 static const struct regmap_config max77779_charger_regmap = {
@@ -207,8 +254,7 @@ static int max77779_charger_get_property(struct power_supply *psy,
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09, &v);
 		if (ret)
 			return ret;
-		v = FIELD_GET(MAX77779_CHGIN_ILIM, v);
-		val->intval = !v ? 0 : v < 4 ? 100000 : 125000 + (v - 4) * 25000;
+		val->intval = max77779_ilim_to_ua(FIELD_GET(MAX77779_CHGIN_ILIM, v));
 		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		/* CHGCC as Google's driver reads it: 0 off, 1-2 133 mA, 4 A max */
@@ -241,6 +287,20 @@ static int max77779_charger_set_property(struct power_supply *psy,
 	bool hold;
 	int ret;
 
+	if (psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT) {
+		if (val->intval < MAX77779_ILIM_MIN_UA ||
+		    val->intval > MAX77779_ILIM_MAX_UA)
+			return -EINVAL;
+		scoped_guard(mutex, &chg->lock) {
+			chg->ilim_ua = val->intval;
+			ret = max77779_charger_apply_ilim(chg);
+		}
+		if (ret)
+			return ret;
+		power_supply_changed(chg->psy);
+		return 0;
+	}
+
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
 		return -EINVAL;
 	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
@@ -271,7 +331,35 @@ static int max77779_charger_set_property(struct power_supply *psy,
 static int max77779_charger_property_is_writeable(struct power_supply *psy,
 						  enum power_supply_property psp)
 {
-	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR ||
+	       psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
+}
+
+/* The USB-C port's supply (TCPM) changed: follow its current_max. */
+static void max77779_charger_external_power_changed(struct power_supply *psy)
+{
+	struct max77779_charger *chg = power_supply_get_drvdata(psy);
+	union power_supply_propval val;
+
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX,
+						    &val))
+		val.intval = 0;
+
+	guard(mutex)(&chg->lock);
+	/*
+	 * TCPM reports 0 on a detach, and with this TCPC also on a default-Rp
+	 * attach (it can't tell the Rp level). Forget the limit then, a
+	 * userspace one too, and leave the chip's own: a new input's
+	 * detection puts it back to 500 mA.
+	 */
+	if (val.intval <= 0) {
+		chg->ilim_ua = 0;
+		return;
+	}
+	chg->ilim_ua = clamp(val.intval, MAX77779_ILIM_MIN_UA,
+			     MAX77779_ILIM_MAX_UA);
+	if (max77779_charger_apply_ilim(chg))
+		dev_warn(chg->dev, "cannot set the input limit\n");
 }
 
 static const enum power_supply_property max77779_charger_props[] = {
@@ -291,6 +379,7 @@ static const struct power_supply_desc max77779_charger_desc = {
 	.get_property = max77779_charger_get_property,
 	.set_property = max77779_charger_set_property,
 	.property_is_writeable = max77779_charger_property_is_writeable,
+	.external_power_changed = max77779_charger_external_power_changed,
 	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
 			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 };
@@ -430,6 +519,11 @@ static void max77779_charger_poll(struct work_struct *work)
 			chg->last = now;
 			power_supply_changed(chg->psy);
 		}
+		/* A re-detection resets CHGIN_ILIM to 500 mA. */
+		if (ok & MAX77779_CHGIN_OK) {
+			scoped_guard(mutex, &chg->lock)
+				max77779_charger_apply_ilim(chg);
+		}
 	}
 
 	queue_delayed_work(system_freezable_wq, &chg->poll,
@@ -548,6 +642,9 @@ static int max77779_charger_probe(struct i2c_client *client)
 	if (IS_ERR(rdev))
 		return dev_err_probe(dev, PTR_ERR(rdev),
 				     "failed to register the OTG regulator\n");
+
+	/* The port's supply may have registered first: take its limit now. */
+	max77779_charger_external_power_changed(chg->psy);
 
 	queue_delayed_work(system_freezable_wq, &chg->poll, 0);
 	return 0;
