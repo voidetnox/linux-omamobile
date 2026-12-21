@@ -1586,6 +1586,105 @@
 				status = "disabled";
 			};
 
+			pd_g2d: power-domain@1e80 {
+				compatible = "google,gs101-pd";
+				reg = <0x1e80 0x80>;
+				#power-domain-cells = <0>;
+				label = "g2d";
+				samsung,dtzpc = <&dtzpc_g2d>;
+				status = "disabled";
+			};
+
+			pd_gdc: power-domain@1f00 {
+				compatible = "google,gs101-pd";
+				reg = <0x1f00 0x80>;
+				#power-domain-cells = <0>;
+				label = "gdc";
+				samsung,dtzpc = <&dtzpc_gdc>;
+				status = "disabled";
+			};
+
+			pd_gse: power-domain@1f80 {
+				compatible = "google,gs101-pd";
+				reg = <0x1f80 0x80>;
+				#power-domain-cells = <0>;
+				label = "gse";
+				samsung,dtzpc = <&dtzpc_gse>;
+				status = "disabled";
+			};
+
+			pd_mcsc: power-domain@2000 {
+				compatible = "google,gs101-pd";
+				reg = <0x2000 0x80>;
+				#power-domain-cells = <0>;
+				label = "mcsc";
+				samsung,dtzpc = <&dtzpc_mcsc>;
+				status = "disabled";
+			};
+
+			pd_mfc: power-domain@2080 {
+				compatible = "google,gs101-pd";
+				reg = <0x2080 0x80>;
+				#power-domain-cells = <0>;
+				label = "mfc";
+				samsung,dtzpc = <&dtzpc_mfc>;
+				status = "disabled";
+			};
+
+			pd_rgbp: power-domain@2100 {
+				compatible = "google,gs101-pd";
+				reg = <0x2100 0x80>;
+				#power-domain-cells = <0>;
+				label = "rgbp";
+				samsung,dtzpc = <&dtzpc_rgbp>;
+				status = "disabled";
+			};
+
+			pd_tnr: power-domain@2180 {
+				compatible = "google,gs101-pd";
+				reg = <0x2180 0x80>;
+				#power-domain-cells = <0>;
+				label = "tnr";
+				samsung,dtzpc = <&dtzpc_tnr>;
+				status = "disabled";
+			};
+
+			pd_yuvp: power-domain@2200 {
+				compatible = "google,gs101-pd";
+				reg = <0x2200 0x80>;
+				#power-domain-cells = <0>;
+				label = "yuvp";
+				samsung,dtzpc = <&dtzpc_yuvp>;
+				status = "disabled";
+			};
+
+			pd_aur: power-domain@2300 {
+				compatible = "google,gs101-pd";
+				reg = <0x2300 0x80>;
+				#power-domain-cells = <0>;
+				label = "aur";
+				samsung,dtzpc = <&dtzpc_aur>;
+				status = "disabled";
+			};
+
+			pd_ispfe: power-domain@2480 {
+				compatible = "google,gs101-pd";
+				reg = <0x2480 0x80>;
+				#power-domain-cells = <0>;
+				label = "ispfe";
+				samsung,dtzpc = <&dtzpc_ispfe>;
+				status = "disabled";
+			};
+
+			pd_tpu: power-domain@2500 {
+				compatible = "google,gs101-pd";
+				reg = <0x2500 0x80>;
+				#power-domain-cells = <0>;
+				label = "tpu";
+				samsung,dtzpc = <&dtzpc_tpu>;
+				status = "disabled";
+			};
+
 			reboot_mode: reboot-mode {
 				compatible = "syscon-reboot-mode";
 				offset = <0x0810>;
@@ -1602,6 +1701,61 @@
 		 */
 		dtzpc_bw: tzpc@1a610000 {
 			reg = <0x0 0x1a610000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_tpu: tzpc@1a310000 {
+			reg = <0x0 0x1a310000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_mfc: tzpc@1a410000 {
+			reg = <0x0 0x1a410000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_g2d: tzpc@1a810000 {
+			reg = <0x0 0x1a810000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_ispfe: tzpc@1c010000 {
+			reg = <0x0 0x1c010000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_rgbp: tzpc@1c410000 {
+			reg = <0x0 0x1c410000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_yuvp: tzpc@1c810000 {
+			reg = <0x0 0x1c810000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_tnr: tzpc@1cc10000 {
+			reg = <0x0 0x1cc10000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_mcsc: tzpc@1d010000 {
+			reg = <0x0 0x1d010000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_gdc: tzpc@1d410000 {
+			reg = <0x0 0x1d410000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_gse: tzpc@1d810000 {
+			reg = <0x0 0x1d810000 0x1000>;
+			status = "disabled";
+		};
+
+		dtzpc_aur: tzpc@20a10000 {
+			reg = <0x0 0x20a10000 0x1000>;
 			status = "disabled";
 		};
 
