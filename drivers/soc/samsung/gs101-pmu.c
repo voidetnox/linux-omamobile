@@ -341,6 +341,8 @@ const struct exynos_pmu_data gs101_pmu_data = {
 #define ZUMA_CLUSTER0_NONCPU_INT_EN	0x1244
 #define ZUMA_CLUSTER1_NONCPU_OUT	0x1520
 #define ZUMA_CLUSTER1_NONCPU_INT_EN	0x1544
+#define ZUMA_PD_BW_CONFIGURATION	0x2380
+#define ZUMA_PD_BW_STATUS		0x2384
 #define ZUMA_HSI0_STATUS		0x2a84
 #define ZUMA_PAD_CTRL_NFC_CLK		0x3e84
 #define ZUMA_PHY_CTRL_UFS		0x3ec0
@@ -356,6 +358,8 @@ static const struct regmap_range zuma_pmu_registers[] = {
 	regmap_reg_range(ZUMA_CLUSTER1_NONCPU_OUT, ZUMA_CLUSTER1_NONCPU_OUT),
 	regmap_reg_range(ZUMA_CLUSTER1_NONCPU_INT_EN, ZUMA_CLUSTER1_NONCPU_INT_EN),
 	regmap_reg_range(GS101_RST_STAT, GS101_RST_STAT),
+	/* BigWave's power domain (exynos-pm-domains' CONFIGURATION and STATUS) */
+	regmap_reg_range(ZUMA_PD_BW_CONFIGURATION, ZUMA_PD_BW_STATUS),
 	/* HSI0's power status, read by Tensor G4's HSI0 clock driver */
 	regmap_reg_range(ZUMA_HSI0_STATUS, ZUMA_HSI0_STATUS),
 	/* PHY isolation */
@@ -370,6 +374,7 @@ static const struct regmap_range zuma_pmu_registers[] = {
 };
 
 static const struct regmap_range zuma_pmu_ro_registers[] = {
+	regmap_reg_range(ZUMA_PD_BW_STATUS, ZUMA_PD_BW_STATUS),
 	regmap_reg_range(ZUMA_HSI0_STATUS, ZUMA_HSI0_STATUS),
 	regmap_reg_range(GS101_RST_STAT, GS101_RST_STAT),
 };
