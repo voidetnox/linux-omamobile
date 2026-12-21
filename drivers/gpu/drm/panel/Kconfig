@@ -213,6 +213,17 @@ config DRM_PANEL_DSI_CM
 	  DRM panel driver for DSI command mode panels with support for
 	  embedded and external backlights.
 
+config DRM_PANEL_GOOGLE_CM4
+	tristate "Google CM4 DSI command mode panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y or M here if you want to enable support for the Google
+	  CM4 1280x2856 command-mode AMOLED panel, found in the Google
+	  Pixel 9 Pro. The driver takes over the panel the bootloader left
+	  running and exposes its brightness as a backlight.
+
 config DRM_PANEL_GOOGLE_HK3
 	tristate "Google HK3 DSI command mode panel"
 	depends on OF
