@@ -341,8 +341,30 @@ const struct exynos_pmu_data gs101_pmu_data = {
 #define ZUMA_CLUSTER0_NONCPU_INT_EN	0x1244
 #define ZUMA_CLUSTER1_NONCPU_OUT	0x1520
 #define ZUMA_CLUSTER1_NONCPU_INT_EN	0x1544
+#define ZUMA_PD_G2D_CONFIGURATION	0x1e80
+#define ZUMA_PD_G2D_STATUS		0x1e84
+#define ZUMA_PD_GDC_CONFIGURATION	0x1f00
+#define ZUMA_PD_GDC_STATUS		0x1f04
+#define ZUMA_PD_GSE_CONFIGURATION	0x1f80
+#define ZUMA_PD_GSE_STATUS		0x1f84
+#define ZUMA_PD_MCSC_CONFIGURATION	0x2000
+#define ZUMA_PD_MCSC_STATUS		0x2004
+#define ZUMA_PD_MFC_CONFIGURATION	0x2080
+#define ZUMA_PD_MFC_STATUS		0x2084
+#define ZUMA_PD_RGBP_CONFIGURATION	0x2100
+#define ZUMA_PD_RGBP_STATUS		0x2104
+#define ZUMA_PD_TNR_CONFIGURATION	0x2180
+#define ZUMA_PD_TNR_STATUS		0x2184
+#define ZUMA_PD_YUVP_CONFIGURATION	0x2200
+#define ZUMA_PD_YUVP_STATUS		0x2204
+#define ZUMA_PD_AUR_CONFIGURATION	0x2300
+#define ZUMA_PD_AUR_STATUS		0x2304
 #define ZUMA_PD_BW_CONFIGURATION	0x2380
 #define ZUMA_PD_BW_STATUS		0x2384
+#define ZUMA_PD_ISPFE_CONFIGURATION	0x2480
+#define ZUMA_PD_ISPFE_STATUS		0x2484
+#define ZUMA_PD_TPU_CONFIGURATION	0x2500
+#define ZUMA_PD_TPU_STATUS		0x2504
 #define ZUMA_HSI0_STATUS		0x2a84
 #define ZUMA_PAD_CTRL_NFC_CLK		0x3e84
 #define ZUMA_PHY_CTRL_UFS		0x3ec0
@@ -358,8 +380,19 @@ static const struct regmap_range zuma_pmu_registers[] = {
 	regmap_reg_range(ZUMA_CLUSTER1_NONCPU_OUT, ZUMA_CLUSTER1_NONCPU_OUT),
 	regmap_reg_range(ZUMA_CLUSTER1_NONCPU_INT_EN, ZUMA_CLUSTER1_NONCPU_INT_EN),
 	regmap_reg_range(GS101_RST_STAT, GS101_RST_STAT),
-	/* BigWave's power domain (exynos-pm-domains' CONFIGURATION and STATUS) */
+	/* Power domains (exynos-pm-domains' CONFIGURATION and STATUS) */
+	regmap_reg_range(ZUMA_PD_G2D_CONFIGURATION, ZUMA_PD_G2D_STATUS),
+	regmap_reg_range(ZUMA_PD_GDC_CONFIGURATION, ZUMA_PD_GDC_STATUS),
+	regmap_reg_range(ZUMA_PD_GSE_CONFIGURATION, ZUMA_PD_GSE_STATUS),
+	regmap_reg_range(ZUMA_PD_MCSC_CONFIGURATION, ZUMA_PD_MCSC_STATUS),
+	regmap_reg_range(ZUMA_PD_MFC_CONFIGURATION, ZUMA_PD_MFC_STATUS),
+	regmap_reg_range(ZUMA_PD_RGBP_CONFIGURATION, ZUMA_PD_RGBP_STATUS),
+	regmap_reg_range(ZUMA_PD_TNR_CONFIGURATION, ZUMA_PD_TNR_STATUS),
+	regmap_reg_range(ZUMA_PD_YUVP_CONFIGURATION, ZUMA_PD_YUVP_STATUS),
+	regmap_reg_range(ZUMA_PD_AUR_CONFIGURATION, ZUMA_PD_AUR_STATUS),
 	regmap_reg_range(ZUMA_PD_BW_CONFIGURATION, ZUMA_PD_BW_STATUS),
+	regmap_reg_range(ZUMA_PD_ISPFE_CONFIGURATION, ZUMA_PD_ISPFE_STATUS),
+	regmap_reg_range(ZUMA_PD_TPU_CONFIGURATION, ZUMA_PD_TPU_STATUS),
 	/* HSI0's power status, read by Tensor G4's HSI0 clock driver */
 	regmap_reg_range(ZUMA_HSI0_STATUS, ZUMA_HSI0_STATUS),
 	/* PHY isolation */
@@ -374,7 +407,18 @@ static const struct regmap_range zuma_pmu_registers[] = {
 };
 
 static const struct regmap_range zuma_pmu_ro_registers[] = {
+	regmap_reg_range(ZUMA_PD_G2D_STATUS, ZUMA_PD_G2D_STATUS),
+	regmap_reg_range(ZUMA_PD_GDC_STATUS, ZUMA_PD_GDC_STATUS),
+	regmap_reg_range(ZUMA_PD_GSE_STATUS, ZUMA_PD_GSE_STATUS),
+	regmap_reg_range(ZUMA_PD_MCSC_STATUS, ZUMA_PD_MCSC_STATUS),
+	regmap_reg_range(ZUMA_PD_MFC_STATUS, ZUMA_PD_MFC_STATUS),
+	regmap_reg_range(ZUMA_PD_RGBP_STATUS, ZUMA_PD_RGBP_STATUS),
+	regmap_reg_range(ZUMA_PD_TNR_STATUS, ZUMA_PD_TNR_STATUS),
+	regmap_reg_range(ZUMA_PD_YUVP_STATUS, ZUMA_PD_YUVP_STATUS),
+	regmap_reg_range(ZUMA_PD_AUR_STATUS, ZUMA_PD_AUR_STATUS),
 	regmap_reg_range(ZUMA_PD_BW_STATUS, ZUMA_PD_BW_STATUS),
+	regmap_reg_range(ZUMA_PD_ISPFE_STATUS, ZUMA_PD_ISPFE_STATUS),
+	regmap_reg_range(ZUMA_PD_TPU_STATUS, ZUMA_PD_TPU_STATUS),
 	regmap_reg_range(ZUMA_HSI0_STATUS, ZUMA_HSI0_STATUS),
 	regmap_reg_range(GS101_RST_STAT, GS101_RST_STAT),
 };
