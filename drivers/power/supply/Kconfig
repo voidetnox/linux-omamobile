@@ -479,7 +479,8 @@ config CHARGER_MAX77779
 	help
 	  Say Y or M here to report the state of the charger in the Maxim
 	  MAX77779 power management IC, found in the Google Pixel 9a, and
-	  to let userspace stop and restart charging. The charger keeps
+	  to let userspace stop and restart charging, by hand or at a
+	  charge threshold of the MAX77779 fuel gauge's capacity. The charger keeps
 	  its own (OTP) charge current and voltage; the driver only reads
 	  them.
 

@@ -6,7 +6,8 @@
  * it is doing and can stop charging: inhibit-charge puts it in buck-only
  * mode, so the battery is no longer charged and USB powers the system,
  * though with the battery near full the battery still supplies part of the
- * load. Nothing else is written; the interrupt registers (clear on read)
+ * load. The charge thresholds do the same by the battery's capacity.
+ * Nothing else is written; the interrupt registers (clear on read)
  * are never read, and the state is polled.
  *
  * Register fields from Google's driver (google-modules/bms at 183509aff980:
@@ -39,6 +40,12 @@
 #define  MAX77779_CHGIN_ILIM		GENMASK(6, 0)
 
 #define MAX77779_POLL_MS		10000
+/* Resume this far below the end threshold when the start threshold is 0 or not below it */
+#define MAX77779_RESUME_GAP		5
+
+static char *battery_psy = "max77779-battery";
+module_param(battery_psy, charp, 0444);
+MODULE_PARM_DESC(battery_psy, "Battery power supply whose capacity the charge thresholds follow");
 
 /* CHG_DETAILS_01.CHG_DTLS */
 enum {
@@ -59,6 +66,10 @@ struct max77779_charger {
 	unsigned int last;
 	int behaviour;
 	bool held;
+	/* Charging stopped at the end threshold; both thresholds in percent */
+	bool stopped;
+	int end;
+	int start;
 };
 
 static bool max77779_charger_readable(struct device *dev, unsigned int reg)
@@ -88,6 +99,12 @@ static int max77779_charger_set_mode(struct max77779_charger *chg,
 				  MAX77779_MODE, mode);
 }
 
+/* Charging resumes at the start threshold, or MAX77779_RESUME_GAP below the end */
+static int max77779_charger_resume_at(int end, int start)
+{
+	return start && start < end ? start : max(end - MAX77779_RESUME_GAP, 0);
+}
+
 static int max77779_charger_status(struct max77779_charger *chg, int *status)
 {
 	unsigned int ok, dtls;
@@ -102,7 +119,7 @@ static int max77779_charger_status(struct max77779_charger *chg, int *status)
 
 	if (!(ok & MAX77779_INPUT_OK))
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (chg->held)
+	else if (chg->held || READ_ONCE(chg->stopped))
 		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		switch (FIELD_GET(MAX77779_CHG_DTLS, dtls)) {
@@ -134,7 +151,7 @@ static int max77779_charger_charge_type(struct max77779_charger *chg, int *type)
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK) || chg->held) {
+	if (!(ok & MAX77779_INPUT_OK) || chg->held || READ_ONCE(chg->stopped)) {
 		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
 	}
@@ -202,6 +219,16 @@ static int max77779_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		val->intval = chg->behaviour;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		/* The level in force: 75 for an end of 80 and a start of 0 */
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->end >= 100 ? chg->start :
+				      max77779_charger_resume_at(chg->end, chg->start);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->end;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -215,6 +242,28 @@ static int max77779_charger_set_property(struct power_supply *psy,
 	bool hold;
 	int ret;
 
+	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD ||
+	    psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD) {
+		bool is_end = psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+
+		/* Each is checked on its own, so the order of two writes does not matter */
+		if (is_end ? val->intval < 1 || val->intval > 100 :
+			     val->intval < 0 || val->intval >= 100)
+			return -EINVAL;
+		scoped_guard(mutex, &chg->lock) {
+			if (is_end) {
+				chg->end = val->intval;
+				if (chg->start >= chg->end)
+					chg->start = 0;
+			} else {
+				chg->start = val->intval;
+			}
+		}
+		/* Apply now, not at the next poll */
+		mod_delayed_work(system_freezable_wq, &chg->poll, 0);
+		return 0;
+	}
+
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
 		return -EINVAL;
 	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
@@ -225,7 +274,7 @@ static int max77779_charger_set_property(struct power_supply *psy,
 
 	scoped_guard(mutex, &chg->lock) {
 		if (hold != chg->held) {
-			ret = max77779_charger_set_mode(chg, hold ?
+			ret = max77779_charger_set_mode(chg, hold || chg->stopped ?
 							MAX77779_MODE_BUCK :
 							MAX77779_MODE_CHG_BUCK);
 			if (ret)
@@ -242,7 +291,9 @@ static int max77779_charger_set_property(struct power_supply *psy,
 static int max77779_charger_property_is_writeable(struct power_supply *psy,
 						  enum power_supply_property psp)
 {
-	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 static const enum power_supply_property max77779_charger_props[] = {
@@ -252,6 +303,8 @@ static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static const struct power_supply_desc max77779_charger_desc = {
@@ -266,12 +319,63 @@ static const struct power_supply_desc max77779_charger_desc = {
 			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 };
 
+/*
+ * Stop charging (buck only) once the battery's capacity reaches the end
+ * threshold, and resume at the level max77779_charger_resume_at() gives.
+ * At 100 this reads nothing and writes nothing. A capacity that cannot be
+ * read leaves the state as it was.
+ */
+static void max77779_charger_thresholds(struct max77779_charger *chg)
+{
+	union power_supply_propval cap;
+	struct power_supply *bat;
+	bool stop;
+	int end, start;
+
+	scoped_guard(mutex, &chg->lock) {
+		end = chg->end;
+		start = chg->start;
+		stop = chg->stopped;
+	}
+	if (end >= 100 && !stop)
+		return;
+
+	if (end >= 100) {
+		stop = false;
+	} else {
+		bat = power_supply_get_by_name(battery_psy);
+		if (!bat)
+			return;
+		if (power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &cap)) {
+			power_supply_put(bat);
+			return;
+		}
+		power_supply_put(bat);
+		stop = stop ? cap.intval > max77779_charger_resume_at(end, start) :
+			      cap.intval >= end;
+	}
+
+	guard(mutex)(&chg->lock);
+	if (stop == chg->stopped)
+		return;
+	/* A failed write is tried again at the next poll */
+	if (max77779_charger_set_mode(chg, stop || chg->held ?
+				      MAX77779_MODE_BUCK : MAX77779_MODE_CHG_BUCK))
+		return;
+	chg->stopped = stop;
+	dev_info(chg->dev, "charging %s at the %d%% threshold\n",
+		 stop ? "stopped" : "resumed", stop ? end : max77779_charger_resume_at(end, start));
+	power_supply_changed(chg->psy);
+}
+
 /* Tell the gauge and userspace when the input or the charge state changes. */
 static void max77779_charger_poll(struct work_struct *work)
 {
 	struct max77779_charger *chg =
 		container_of(to_delayed_work(work), struct max77779_charger, poll);
 	unsigned int ok = 0, dtls = 0, now;
+
+	max77779_charger_thresholds(chg);
 
 	if (!regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok) &&
 	    !regmap_read(chg->map, MAX77779_CHG_DETAILS_01, &dtls)) {
@@ -292,7 +396,7 @@ static void max77779_charger_restore(void *data)
 {
 	struct max77779_charger *chg = data;
 
-	if (chg->held)
+	if (chg->held || chg->stopped)
 		max77779_charger_set_mode(chg, MAX77779_MODE_CHG_BUCK);
 }
 
@@ -318,6 +422,7 @@ static int max77779_charger_probe(struct i2c_client *client)
 	chg->dev = dev;
 	i2c_set_clientdata(client, chg);
 	chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	chg->end = 100;
 	chg->last = ~0U;
 	INIT_DELAYED_WORK(&chg->poll, max77779_charger_poll);
 
