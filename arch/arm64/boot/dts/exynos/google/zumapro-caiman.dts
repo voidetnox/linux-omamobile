@@ -454,8 +454,11 @@
 		#size-cells = <2>;
 		ranges;
 		vpcie3v3-supply = <&wlan_reg_on>;
+		/*
+		 * L1 only: stock runs this controller with use-ia and use-l1ss
+		 * off, and the root port has no L1 PM Substates. L0s stays off.
+		 */
 		aspm-no-l0s;
-		aspm-no-l1;
 		status = "disabled";
 
 		wifi@0,0 {
