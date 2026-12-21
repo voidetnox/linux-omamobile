@@ -182,6 +182,20 @@
 	status = "okay";
 };
 
+/*
+ * The panel behind DSIM0, as tegu's (the bootloader leaves it running, so
+ * no reset line and no supplies). Disabled with its host until a bring-up
+ * overlay enables the pair for the backlight; DECON0's output port stays
+ * unlinked, so gs-decon does not wait for the panel driver.
+ */
+&dsi0 {
+	panel@0 {
+		compatible = "google,cm4";
+		reg = <0>;
+		status = "disabled";
+	};
+};
+
 /* Service both boot-enabled cluster watchdogs during early Linux startup. */
 &pmu_system_controller {
 	status = "okay";
