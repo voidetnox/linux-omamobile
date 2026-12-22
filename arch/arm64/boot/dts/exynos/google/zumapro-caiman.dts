@@ -261,6 +261,19 @@
 	};
 };
 
+/*
+ * The AoC's firmware is the board's own signed image; the board id and
+ * revision are stock's for caiman (aoc-board-cfg "CM4"). The node stays
+ * disabled: a bring-up overlay enables it with Trusty, the GSA and the
+ * mailboxes.
+ */
+&aoc {
+	memory-region = <&aoc_reserved>;
+	firmware-name = "aoc-caiman.bin";
+	google,board-id = <0x40902>;
+	google,board-rev = <0x10000>;
+};
+
 &ap2apm_mailbox {
 	status = "okay";
 };
