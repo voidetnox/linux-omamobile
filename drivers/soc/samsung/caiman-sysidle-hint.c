@@ -67,7 +67,7 @@ static int pmu_write(u32 off, u32 val)
 static int pmu_dump(const char *tag, bool fatal)
 {
 	static const u32 regs[] = { PMU_INFORM0, WAKEUP_INT_EN, WAKEUP_STAT,
-		WAKEUP2_INT_EN, WAKEUP2_STAT, 0x3a80, 0x3a84, 0x3a88 };
+		WAKEUP2_INT_EN, WAKEUP2_STAT, 0x3a80, 0x3a84 };
 	int i, ret = 0;
 	u32 v;
 
