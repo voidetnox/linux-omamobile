@@ -10,6 +10,7 @@
 #include <linux/cpumask.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/platform_device.h>
 #include <linux/suspend.h>
 
 #define SMC_CMD_PRIV_REG	0x82000504
@@ -129,22 +130,37 @@ static int prepare(void)
 	return err;
 }
 
-static int pm_cb(struct notifier_block *nb, unsigned long ev, void *unused)
+/* noirq: devices are quiesced, so SICD cannot catch UFS/I2C mid-transfer */
+static int hint_suspend_noirq(struct device *dev)
 {
 	mutex_lock(&lock);
-	if (ev == PM_SUSPEND_PREPARE) {
-		if (pending)
-			restore();
-		prepare();
-	} else if (ev == PM_POST_SUSPEND && pending) {
+	if (pending)
+		restore();
+	prepare();
+	mutex_unlock(&lock);
+	return 0;
+}
+
+static int hint_resume_noirq(struct device *dev)
+{
+	mutex_lock(&lock);
+	if (pending) {
 		pmu_dump("post", false);
 		restore();
 	}
 	mutex_unlock(&lock);
-	return NOTIFY_DONE;
+	return 0;
 }
 
-static struct notifier_block pm_nb = { .notifier_call = pm_cb };
+static const struct dev_pm_ops hint_pm = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(hint_suspend_noirq, hint_resume_noirq)
+};
+
+static struct platform_driver hint_drv = {
+	.driver = { .name = "caiman-sysidle-hint", .pm = &hint_pm },
+};
+
+static struct platform_device *hint_pdev;
 
 static int __init caiman_sysidle_init(void)
 {
@@ -152,8 +168,17 @@ static int __init caiman_sysidle_init(void)
 
 	if (ret && mode)
 		return -EIO;
-	if (mode)
-		return register_pm_notifier(&pm_nb);
+	if (!mode)
+		return 0;
+	ret = platform_driver_register(&hint_drv);
+	if (ret)
+		return ret;
+	hint_pdev = platform_device_register_simple("caiman-sysidle-hint", -1,
+						    NULL, 0);
+	if (IS_ERR(hint_pdev)) {
+		platform_driver_unregister(&hint_drv);
+		return PTR_ERR(hint_pdev);
+	}
 	return 0;
 }
 
@@ -161,7 +186,8 @@ static void __exit caiman_sysidle_exit(void)
 {
 	if (!mode)
 		return;
-	unregister_pm_notifier(&pm_nb);
+	platform_device_unregister(hint_pdev);
+	platform_driver_unregister(&hint_drv);
 	mutex_lock(&lock);
 	if (pending)
 		restore();
