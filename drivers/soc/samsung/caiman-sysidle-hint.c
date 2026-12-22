@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/suspend.h>
+#include <linux/syscore_ops.h>
 
 #define SMC_CMD_PRIV_REG	0x82000504
 #define PRIV_REG_READ		0
@@ -36,6 +37,13 @@ MODULE_PARM_DESC(mask0, "WAKEUP_INT_EN (0x3944) while hinted");
 static unsigned int mask1;
 module_param(mask1, uint, 0444);
 MODULE_PARM_DESC(mask1, "WAKEUP2_INT_EN (0x3964) while hinted");
+
+static bool deep;
+module_param(deep, bool, 0444);
+MODULE_PARM_DESC(deep, "hint from syscore (mem_sleep deep, cpu0 last) instead of noirq");
+static unsigned int ncpu = NR_CPU_HINT;
+module_param(ncpu, uint, 0444);
+MODULE_PARM_DESC(ncpu, "CPU_INFORM slots written, from cpu0");
 
 static DEFINE_MUTEX(lock);
 static bool pending;
@@ -95,7 +103,7 @@ static void restore(void)
 {
 	int i, err = 0;
 
-	for (i = 0; i < NR_CPU_HINT; i++)
+	for (i = 0; i < ncpu; i++)
 		err |= pmu_write(CPU_INFORM(i), saved_inform[i]);
 	err |= pmu_write(WAKEUP_INT_EN, saved_en0);
 	err |= pmu_write(WAKEUP2_INT_EN, saved_en1);
@@ -108,7 +116,7 @@ static int prepare(void)
 {
 	int i, err;
 
-	for (i = 0; i < NR_CPU_HINT; i++)
+	for (i = 0; i < ncpu; i++)
 		if (pmu_read(CPU_INFORM(i), &saved_inform[i]))
 			return -EIO;
 	if (pmu_read(WAKEUP_INT_EN, &saved_en0) ||
@@ -120,7 +128,7 @@ static int prepare(void)
 	err |= pmu_write(WAKEUP2_STAT, 0);
 	err |= pmu_write(WAKEUP_INT_EN, mask0);
 	err |= pmu_write(WAKEUP2_INT_EN, mask1);
-	for (i = 0; i < NR_CPU_HINT; i++)
+	for (i = 0; i < ncpu; i++)
 		err |= pmu_write(CPU_INFORM(i), mode);
 	pr_info("caiman-sysidle: hint mode %u, en0 0x%x en1 0x%x (was 0x%x/0x%x) (%s)\n",
 		mode, mask0, mask1, saved_en0, saved_en1,
@@ -162,6 +170,30 @@ static struct platform_driver hint_drv = {
 
 static struct platform_device *hint_pdev;
 
+/* syscore: one CPU, irqs off, right before PSCI SYSTEM_SUSPEND; no lock */
+static int hint_syscore_suspend(void *data)
+{
+	if (pm_suspend_target_state != PM_SUSPEND_MEM)
+		return 0;
+	prepare();
+	return 0;
+}
+
+static void hint_syscore_resume(void *data)
+{
+	if (!pending)
+		return;
+	pmu_dump("post", false);
+	restore();
+}
+
+static const struct syscore_ops hint_sc_ops = {
+	.suspend = hint_syscore_suspend,
+	.resume = hint_syscore_resume,
+};
+
+static struct syscore hint_sc = { .ops = &hint_sc_ops };
+
 static int __init caiman_sysidle_init(void)
 {
 	int ret = pmu_dump("load", mode != 0);
@@ -170,6 +202,12 @@ static int __init caiman_sysidle_init(void)
 		return -EIO;
 	if (!mode)
 		return 0;
+	if (ncpu < 1 || ncpu > NR_CPU_HINT)
+		return -EINVAL;
+	if (deep) {
+		register_syscore(&hint_sc);
+		return 0;
+	}
 	ret = platform_driver_register(&hint_drv);
 	if (ret)
 		return ret;
@@ -186,6 +224,12 @@ static void __exit caiman_sysidle_exit(void)
 {
 	if (!mode)
 		return;
+	if (deep) {
+		unregister_syscore(&hint_sc);
+		if (pending)
+			restore();
+		return;
+	}
 	platform_device_unregister(hint_pdev);
 	platform_driver_unregister(&hint_drv);
 	mutex_lock(&lock);
