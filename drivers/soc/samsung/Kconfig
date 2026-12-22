@@ -89,4 +89,13 @@ config GS201_BCL
 config EXYNOS_REGULATOR_COUPLER
 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
 	depends on ARCH_EXYNOS || COMPILE_TEST
+
+config CAIMAN_FLEXPMU
+	tristate "Pixel 9 Pro FlexPMU counters in debugfs (bring-up)"
+	depends on ARCH_EXYNOS && OF && DEBUG_FS
+	default n
+	help
+	  Bring-up only, not for merge: reads the FlexPMU debug counters
+	  (sleep, SICD, early wakeup) that ACPM keeps in its SRAM and shows
+	  them in debugfs. It only reads; nothing is written to the SRAM.
 endif
