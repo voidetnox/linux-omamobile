@@ -328,6 +328,7 @@ static const struct gs_decon_soc_data zumapro_decon_data = {
 	.padded_pitch = true,
 	.start_hw_trigger = true,
 	.floors_optional = true,
+	.vt_switch_fbdev_only = true,
 };
 
 /* G3 shares G4's CAL (cal_9865) and DECON0 registers. */
