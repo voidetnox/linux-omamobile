@@ -16,3 +16,4 @@ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
 
 obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
 obj-$(CONFIG_CAIMAN_FLEXPMU)	+= caiman-flexpmu-dbg.o
+obj-$(CONFIG_CAIMAN_SYSIDLE_HINT)	+= caiman-sysidle-hint.o

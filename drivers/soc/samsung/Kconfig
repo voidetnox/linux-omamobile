@@ -98,4 +98,13 @@ config CAIMAN_FLEXPMU
 	  Bring-up only, not for merge: reads the FlexPMU debug counters
 	  (sleep, SICD, early wakeup) that ACPM keeps in its SRAM and shows
 	  them in debugfs. It only reads; nothing is written to the SRAM.
+
+config CAIMAN_SYSIDLE_HINT
+	tristate "Pixel 9 Pro FlexPMU sleep hint in s2idle (bring-up)"
+	depends on ARCH_EXYNOS
+	default n
+	help
+	  Bring-up only, not for merge: around s2idle, writes the PMU
+	  CPU_INFORM and wakeup-mask registers over the EL3 SMC to hint the
+	  FlexPMU to power the SoC down, and restores them on resume.
 endif
