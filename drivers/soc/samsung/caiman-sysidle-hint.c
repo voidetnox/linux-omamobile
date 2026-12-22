@@ -7,6 +7,7 @@
  * Google's set_priv_reg()/get_priv_reg() use.
  */
 #include <linux/arm-smccc.h>
+#include <linux/io.h>
 #include <linux/cpumask.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -45,6 +46,16 @@ static unsigned int ncpu = NR_CPU_HINT;
 module_param(ncpu, uint, 0444);
 MODULE_PARM_DESC(ncpu, "CPU_INFORM slots written, from cpu0");
 
+/* PMU_INTR_GEN: plain MMIO, unlike PMU alive (Google pmucal_write_reg) */
+#define PMU_INTR_GEN_BASE	0x15470000UL
+#define GRP_EN(g)		((g) * 0x100 + 0x00)
+#define GRP_UPEND(g)		((g) * 0x100 + 0x08)
+#define GRP_CLEAR(g)		((g) * 0x100 + 0x0c)
+#define CL0_CPU0_INT_EN		0x1044
+#define TOP_OUT_SET		(0x3920 | 0xc000)
+static void __iomem *intr;
+static bool cpu0_armed;
+
 static DEFINE_MUTEX(lock);
 static bool pending;
 static u32 saved_en0, saved_en1, saved_inform[NR_CPU_HINT];
@@ -71,6 +82,46 @@ static int pmu_write(u32 off, u32 val)
 	pr_debug("caiman-sysidle: write 0x%x = 0x%x -> 0x%lx\n", off, val,
 		 (unsigned long)res.a0);
 	return res.a0 ? -EIO : 0;
+}
+
+static int pmu_rmw(u32 off, u32 mask, u32 val)
+{
+	u32 v;
+
+	if (pmu_read(off, &v))
+		return -EIO;
+	return pmu_write(off, (v & ~mask) | (val & mask));
+}
+
+static void grp_clear(int g, u32 mask)
+{
+	writel(readl(intr + GRP_UPEND(g)) & mask, intr + GRP_CLEAR(g));
+}
+
+/* flexpmu_cal_system_zuma.h enter_sleep[]: let the PMU power CPU0 up on wake */
+static int cpu0_wake_arm(void)
+{
+	writel(readl(intr + GRP_EN(2)) | BIT(0), intr + GRP_EN(2));
+	grp_clear(1, BIT(0));
+	cpu0_armed = true;
+	return pmu_rmw(CL0_CPU0_INT_EN, BIT(3), BIT(3));
+}
+
+/* exit_sleep[] minus DRCG/PwrMgmtMode2 (clock gating): pads out of retention */
+static int cpu0_wake_disarm(void)
+{
+	static const u32 top_out_bits[] = { 7, 9, 0xb, 0xc, 0xd, 0xe };
+	int i, err;
+
+	grp_clear(27, ~0U);
+	grp_clear(31, ~0U);
+	writel(readl(intr + GRP_EN(2)) & ~BIT(0), intr + GRP_EN(2));
+	grp_clear(2, BIT(0));
+	err = pmu_rmw(CL0_CPU0_INT_EN, BIT(3), 0);
+	for (i = 0; i < ARRAY_SIZE(top_out_bits); i++)
+		err |= pmu_write(TOP_OUT_SET, top_out_bits[i]);
+	cpu0_armed = false;
+	return err;
 }
 
 static int pmu_dump(const char *tag, bool fatal)
@@ -107,6 +158,8 @@ static void restore(void)
 		err |= pmu_write(CPU_INFORM(i), saved_inform[i]);
 	err |= pmu_write(WAKEUP_INT_EN, saved_en0);
 	err |= pmu_write(WAKEUP2_INT_EN, saved_en1);
+	if (cpu0_armed)
+		err |= cpu0_wake_disarm();
 	pending = false;
 	pr_info("caiman-sysidle: restored cpu_inform and wakeup masks (%s)\n",
 		err ? "with errors" : "ok");
@@ -130,6 +183,8 @@ static int prepare(void)
 	err |= pmu_write(WAKEUP2_INT_EN, mask1);
 	for (i = 0; i < ncpu; i++)
 		err |= pmu_write(CPU_INFORM(i), mode);
+	if (deep)
+		err |= cpu0_wake_arm();
 	pr_info("caiman-sysidle: hint mode %u, en0 0x%x en1 0x%x (was 0x%x/0x%x) (%s)\n",
 		mode, mask0, mask1, saved_en0, saved_en1,
 		err ? "with errors" : "ok");
@@ -205,6 +260,9 @@ static int __init caiman_sysidle_init(void)
 	if (ncpu < 1 || ncpu > NR_CPU_HINT)
 		return -EINVAL;
 	if (deep) {
+		intr = ioremap(PMU_INTR_GEN_BASE, 0x2000);
+		if (!intr)
+			return -ENOMEM;
 		register_syscore(&hint_sc);
 		return 0;
 	}
@@ -228,6 +286,7 @@ static void __exit caiman_sysidle_exit(void)
 		unregister_syscore(&hint_sc);
 		if (pending)
 			restore();
+		iounmap(intr);
 		return;
 	}
 	platform_device_unregister(hint_pdev);
