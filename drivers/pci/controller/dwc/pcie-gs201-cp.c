@@ -1562,17 +1562,24 @@ static int cp_link_settle(struct gs201_pcie_cp *cp, unsigned int speed,
 /*
  * zumapro: exynos_pcie_rc_poweron() and _establish_link() up to the LTSSM.
  * The CAL writes RC mode, the soft power reset and the slave NAK in the
- * middle of its PHY configuration, after the external PLL has locked; the
- * PHY driver leaves ELBI to the host, so they come first, as pcie-gs201.c
- * does on zuma's Wi-Fi link. ELBI is clocked here: the PHY is out of
- * isolation, and it is powered down with its input clock on the
- * oscillator (boot, or the last phy_power_off()).
+ * middle of its PHY configuration, after the external PLL has locked and
+ * been selected as the input clock; the PHY driver leaves ELBI to the
+ * host, so phy_power_on() runs up to that point, the ELBI writes follow and
+ * phy_calibrate() runs the rest. ELBI is not clocked before the
+ * selection: the PHY powers down with its input clock on the oscillator
+ * (boot, or the last phy_power_off()).
  */
 static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 {
 	struct dw_pcie *pci = &cp->pci;
 	u32 val;
 	int ret;
+
+	/* SOC 0x4000, power-downs, external PLL and clock selection: ELBI is dead before */
+	ret = phy_power_on(cp->phy);
+	if (ret)
+		return ret;
+	cp->phy_on = true;
 
 	cp_elbi_write(cp, CP_ELBI_DEVICE_TYPE, CP_ELBI_DEVICE_TYPE_RC);
 	cp_elbi_write(cp, CP_ELBI_SOFT_RESET, CP_ELBI_SOFT_RESET_ALL);
@@ -1583,10 +1590,9 @@ static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 	fsleep(10);
 	cp_elbi_write(cp, CP_ELBI_SLV_PEND_SEL_NAK, 1);
 
-	ret = phy_power_on(cp->phy);	/* power-down clear, CAL, lock checks */
+	ret = phy_calibrate(cp->phy);	/* PMA setup, lock checks */
 	if (ret)
 		return ret;
-	cp->phy_on = true;
 
 	/* "EQ off" before PERST# release, as Google (again in cp_setup_dbi()) */
 	dw_pcie_writel_dbi(pci, GEN3_RELATED_OFF, 0x12000);

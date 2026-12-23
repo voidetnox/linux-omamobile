@@ -220,6 +220,9 @@ struct zuma_pcie_phy {
 	struct regmap *pmu;
 	u32 pmu_offset;
 	bool stock_link_steps;
+	bool ext_pll_locked;
+	/* two-lane PHY: 1 once power_on has locked the external PLL, 2 once configured */
+	unsigned int x2_stage;
 };
 
 /**
@@ -599,12 +602,13 @@ static void zuma_pcie_phy_x2_pwrdn_clear(struct zuma_pcie_phy *zp)
 	fsleep(10);
 }
 
-/* exynos_pcie_rc_pcie_phy_config(), channel 0, two lanes, less its ELBI writes */
-static void zuma_pcie_phy_x2_config(struct zuma_pcie_phy *zp)
+/*
+ * exynos_pcie_rc_pcie_phy_config(), channel 0, two lanes, up to the host's
+ * ELBI writes (device type, soft power reset): the external PLL, locked and
+ * selected as the input clock
+ */
+static void zuma_pcie_phy_x2_config_clock(struct zuma_pcie_phy *zp)
 {
-	void __iomem *pma_after_loop = zp->pma + ZUMA_X2_PMA_LANE_STRIDE;
-	unsigned int lane;
-	bool ext;
 
 	zuma_phy_trace(zp, "about to ungate the PHY clock, start the external PLL (UDBG 0xc710)");
 	writel(ZUMA_PMA_INPUT_CLK_UNGATE, zp->pma + ZUMA_PMA_INPUT_CLK_GATE);
@@ -613,11 +617,19 @@ static void zuma_pcie_phy_x2_config(struct zuma_pcie_phy *zp)
 	zuma_pcie_phy_rmw(zp->udbg + ZUMA_UDBG_EXT_PLL,
 			  ZUMA_UDBG_EXT_PLL_RESETB_OVR, 0);
 
-	ext = zuma_pcie_phy_wait(zp, "the external PLL lock", zp->udbg,
-				 ZUMA_X2_UDBG_EXT_PLL_STATUS,
-				 ZUMA_X2_UDBG_EXT_PLL_LOCK);
+	zp->ext_pll_locked = zuma_pcie_phy_wait(zp, "the external PLL lock", zp->udbg,
+						ZUMA_X2_UDBG_EXT_PLL_STATUS,
+						ZUMA_X2_UDBG_EXT_PLL_LOCK);
 
 	zuma_pcie_phy_sel_ext_pll(zp);
+}
+
+/* The rest of it, after the host's ELBI writes: the PMA resets and the tables */
+static void zuma_pcie_phy_x2_config_pma(struct zuma_pcie_phy *zp)
+{
+	void __iomem *pma_after_loop = zp->pma + ZUMA_X2_PMA_LANE_STRIDE;
+	unsigned int lane;
+
 	zuma_pcie_phy_pma_reset(zp);
 
 	zuma_phy_trace(zp, "about to write the PMA tables (common, two lanes)");
@@ -632,7 +644,7 @@ static void zuma_pcie_phy_x2_config(struct zuma_pcie_phy *zp)
 	zuma_pcie_phy_write_table(zp->pcs, zuma_x2_pcs, ARRAY_SIZE(zuma_x2_pcs));
 
 	zuma_pcie_phy_pma_release(zp);
-	zuma_pcie_phy_lock_checks(zp, pma_after_loop, ext);
+	zuma_pcie_phy_lock_checks(zp, pma_after_loop, zp->ext_pll_locked);
 
 	zuma_phy_trace(zp, "about to gate the external PLL clock in L2 (UDBG 0xc710)");
 	zuma_pcie_phy_rmw(zp->udbg + ZUMA_X2_UDBG_EXT_PLL_CTRL,
@@ -656,18 +668,35 @@ static int zuma_pcie_phy_x2_init(struct phy *phy)
 	return 0;
 }
 
+/*
+ * exynos_pcie_rc_poweron(), channel 0, as stock orders it: SOC 0x4000, the
+ * power-downs, the external PLL and the input clock selection here, then
+ * the host's ELBI writes (device type, soft power reset), then
+ * phy_calibrate() for the PMA setup. ELBI is clocked only once the input
+ * clock is selected.
+ */
 static int zuma_pcie_phy_x2_power_on(struct phy *phy)
 {
 	struct zuma_pcie_phy *zp = phy_get_drvdata(phy);
-	int ret;
 
 	zuma_phy_trace(zp, "about to write SOC 0x4000 (first SOC access)");
 	writel(ZUMA_SOC_CLK_MODE_VAL, zp->soc + ZUMA_SOC_CLK_MODE);
 
 	zuma_pcie_phy_x2_pwrdn_clear(zp);
-	zuma_pcie_phy_x2_config(zp);
+	zuma_pcie_phy_x2_config_clock(zp);
+	zp->x2_stage = 1;
 
-	/* exynos_pcie_rc_establish_link(), channel 0, before PERST# */
+	return 0;
+}
+
+/* exynos_pcie_rc_establish_link(), channel 0, before PERST#: the PMA setup */
+static int zuma_pcie_phy_x2_config_link(struct zuma_pcie_phy *zp)
+{
+	int ret;
+
+	zuma_pcie_phy_x2_config_pma(zp);
+	zp->x2_stage = 2;
+
 	ret = zuma_pcie_phy_mark_configured(zp);
 	if (ret)
 		return ret;
@@ -681,13 +710,17 @@ static int zuma_pcie_phy_x2_power_on(struct phy *phy)
 }
 
 /*
- * exynos_pcie_rc_poweron(), channel 0, once the link is up: keep the PLL
- * and bias on, so that the power-down turns them off in a known order.
- * The host calls phy_calibrate() after the link has trained.
+ * The first phy_calibrate() after power_on finishes the PMA setup; the one
+ * after the link has trained (exynos_pcie_rc_poweron(), channel 0) keeps
+ * the PLL and bias on, so that the power-down turns them off in a known
+ * order.
  */
 static int zuma_pcie_phy_x2_calibrate(struct phy *phy)
 {
 	struct zuma_pcie_phy *zp = phy_get_drvdata(phy);
+
+	if (zp->x2_stage == 1)
+		return zuma_pcie_phy_x2_config_link(zp);
 
 	zuma_phy_trace(zp, "about to write PCS 0x150 (PLL and bias on)");
 	writel(ZUMA_X2_PCS_PLL_BIAS_ON, zp->pcs + ZUMA_X2_PCS_PLL_BIAS);
@@ -712,6 +745,7 @@ static int zuma_pcie_phy_x2_power_off(struct phy *phy)
 	zuma_phy_trace(zp, "about to return the PHY clock to the oscillator (SOC 0x4000)");
 	zuma_pcie_phy_rmw(zp->soc + ZUMA_SOC_CLK_MODE, ZUMA_SOC_CLK_MODE_SEL, 0);
 	zuma_pcie_phy_x2_pwrdn(zp);
+	zp->x2_stage = 0;
 
 	return 0;
 }
