@@ -259,6 +259,20 @@
 			};
 		};
 	};
+
+	pmic_sub: pmic-2 {
+		compatible = "samsung,s2mpg15-pmic";
+
+		regulators {
+			sensor_3v3: ldo5s {
+				regulator-name = "sensor-3v3";
+			};
+
+			sensor_1v8: ldo7s {
+				regulator-name = "sensor-1v8";
+			};
+		};
+	};
 };
 
 /*
@@ -272,6 +286,9 @@
 	firmware-name = "aoc-caiman.bin";
 	google,board-id = <0x40902>;
 	google,board-rev = <0x10000>;
+	google,gnss-type = <2>;
+	sensor-1v8-supply = <&sensor_1v8>;
+	sensor-3v3-supply = <&sensor_3v3>;
 };
 
 &ap2apm_mailbox {
