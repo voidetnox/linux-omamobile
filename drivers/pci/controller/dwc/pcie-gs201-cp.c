@@ -1429,12 +1429,12 @@ static void cp_ctrl_irq(struct gs201_pcie_cp *cp, bool on)
 
 /*
  * zumapro: exynos_pcie_rc_poweroff() from PERST# on, while the PHY still
- * runs: LTSSM off, APP_XFER_PENDING dropped, the controller's interrupts
- * off and a soft power reset pulse; then phy_power_off(), which returns the
- * PHY's input clock to the oscillator and powers the PHY down. ELBI stays
- * clocked from there to the next phy_power_on(), whose controller steps
- * come before the PHY's (cp_zuma_link_prepare()). Also the cleanup after a
- * failed try.
+ * runs: the PHY's input clock back on the oscillator (phy_reset()), LTSSM
+ * off, APP_XFER_PENDING dropped, the controller's interrupts off and a soft
+ * power reset pulse; then phy_power_off() powers the PHY down. ELBI stays
+ * clocked from there to the next phy_power_on(), which brings the clock
+ * selection up before the host's ELBI steps (cp_zuma_link_prepare()). Also
+ * the cleanup after a failed try.
  */
 static void cp_zuma_phy_off(struct gs201_pcie_cp *cp)
 {
@@ -1443,6 +1443,7 @@ static void cp_zuma_phy_off(struct gs201_pcie_cp *cp)
 	if (!cp->phy_on)
 		return;
 	gpiod_direction_output(cp->perst, 1);
+	phy_reset(cp->phy);	/* clock to the oscillator, as stock, before the LTSSM goes off */
 	cp_elbi_write(cp, CP_ELBI_LTSSM_EN, 0);
 	cp_elbi_write(cp, CP_ELBI_APP_XFER_PENDING, 0);
 	cp_elbi_write(cp, CP_ELBI_IRQ0_EN, 0);

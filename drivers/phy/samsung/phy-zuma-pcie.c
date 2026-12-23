@@ -738,6 +738,21 @@ static int zuma_pcie_phy_x2_calibrate(struct phy *phy)
  * from the boot setting had passed. power_on writes SOC 0x4000 again
  * first.
  */
+/*
+ * exynos_pcie_rc_poweroff()'s "level clk switching for stability": the
+ * input clock back on the oscillator right after PERST#, before the LTSSM
+ * is turned off and the controller reset, as the host calls phy_reset().
+ */
+static int zuma_pcie_phy_x2_reset(struct phy *phy)
+{
+	struct zuma_pcie_phy *zp = phy_get_drvdata(phy);
+
+	zuma_phy_trace(zp, "about to return the PHY clock to the oscillator before the LTSSM goes off (SOC 0x4000)");
+	zuma_pcie_phy_rmw(zp->soc + ZUMA_SOC_CLK_MODE, ZUMA_SOC_CLK_MODE_SEL, 0);
+
+	return 0;
+}
+
 static int zuma_pcie_phy_x2_power_off(struct phy *phy)
 {
 	struct zuma_pcie_phy *zp = phy_get_drvdata(phy);
@@ -754,6 +769,7 @@ static const struct phy_ops zuma_pcie_phy_x2_ops = {
 	.init		= zuma_pcie_phy_x2_init,
 	.power_on	= zuma_pcie_phy_x2_power_on,
 	.power_off	= zuma_pcie_phy_x2_power_off,
+	.reset		= zuma_pcie_phy_x2_reset,
 	.calibrate	= zuma_pcie_phy_x2_calibrate,
 	.owner		= THIS_MODULE,
 };
