@@ -1567,7 +1567,118 @@
 			compatible = "google,zumapro-pmu", "google,zuma-pmu";
 			reg = <0x0 0x15460000 0x10000>;
 			#clock-cells = <1>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0x0 0x0 0x15460000 0x10000>;
 			status = "disabled";
+
+			/*
+			 * Power domains nothing in Linux uses yet, at the offsets of
+			 * Google's zumapro-pm-domains.dtsi, so that genpd can power them
+			 * off: it does so at sync_state, whatever pd_ignore_unused says.
+			 * No samsung,dtzpc: these blocks have no CMU driver, so their
+			 * D_TZPC can't be described; the block's driver adds it with its
+			 * CMU, before anything powers the domain back on (that dtsi's
+			 * need_smc addresses). Google's zuma table also clears bit 24 of
+			 * each block's CMU_*_CONTROLLER_OPTION before it writes
+			 * CONFIGURATION; this driver doesn't, and what skipping it costs
+			 * is not known.
+			 */
+			pd_g2d: power-domain@1e80 {
+				compatible = "google,gs101-pd";
+				reg = <0x1e80 0x80>;
+				#power-domain-cells = <0>;
+				label = "g2d";
+				status = "disabled";
+			};
+
+			pd_gdc: power-domain@1f00 {
+				compatible = "google,gs101-pd";
+				reg = <0x1f00 0x80>;
+				#power-domain-cells = <0>;
+				label = "gdc";
+				status = "disabled";
+			};
+
+			pd_gse: power-domain@1f80 {
+				compatible = "google,gs101-pd";
+				reg = <0x1f80 0x80>;
+				#power-domain-cells = <0>;
+				label = "gse";
+				status = "disabled";
+			};
+
+			pd_mcsc: power-domain@2000 {
+				compatible = "google,gs101-pd";
+				reg = <0x2000 0x80>;
+				#power-domain-cells = <0>;
+				label = "mcsc";
+				status = "disabled";
+			};
+
+			pd_mfc: power-domain@2080 {
+				compatible = "google,gs101-pd";
+				reg = <0x2080 0x80>;
+				#power-domain-cells = <0>;
+				label = "mfc";
+				status = "disabled";
+			};
+
+			pd_rgbp: power-domain@2100 {
+				compatible = "google,gs101-pd";
+				reg = <0x2100 0x80>;
+				#power-domain-cells = <0>;
+				label = "rgbp";
+				status = "disabled";
+			};
+
+			pd_tnr: power-domain@2180 {
+				compatible = "google,gs101-pd";
+				reg = <0x2180 0x80>;
+				#power-domain-cells = <0>;
+				label = "tnr";
+				status = "disabled";
+			};
+
+			pd_yuvp: power-domain@2200 {
+				compatible = "google,gs101-pd";
+				reg = <0x2200 0x80>;
+				#power-domain-cells = <0>;
+				label = "yuvp";
+				status = "disabled";
+			};
+
+			pd_aur: power-domain@2300 {
+				compatible = "google,gs101-pd";
+				reg = <0x2300 0x80>;
+				#power-domain-cells = <0>;
+				label = "aur";
+				status = "disabled";
+			};
+
+			pd_bw: power-domain@2380 {
+				compatible = "google,gs101-pd";
+				reg = <0x2380 0x80>;
+				#power-domain-cells = <0>;
+				label = "bw";
+				status = "disabled";
+			};
+
+			pd_ispfe: power-domain@2480 {
+				compatible = "google,gs101-pd";
+				reg = <0x2480 0x80>;
+				#power-domain-cells = <0>;
+				label = "ispfe";
+				status = "disabled";
+			};
+
+			pd_tpu: power-domain@2500 {
+				compatible = "google,gs101-pd";
+				reg = <0x2500 0x80>;
+				#power-domain-cells = <0>;
+				label = "tpu";
+				status = "disabled";
+			};
 
 			reboot_mode: reboot-mode {
 				compatible = "syscon-reboot-mode";
