@@ -61,6 +61,14 @@ properties:
   reg:
     maxItems: 1
 
+  '#address-cells':
+    const: 1
+
+  '#size-cells':
+    const: 1
+
+  ranges: true
+
   '#clock-cells':
     const: 1
     description:
@@ -115,6 +123,15 @@ properties:
     unevaluatedProperties: false
     description:
       Node for reboot method
+
+patternProperties:
+  '^power-domain@[0-9a-f]+$':
+    type: object
+    description: Child node describing one power domain within the PMU
+    additionalProperties: true
+    properties:
+      compatible:
+        const: google,gs101-pd
 
 required:
   - compatible
@@ -190,6 +207,20 @@ allOf:
             # Negative look-ahead to disallow unsupported modes. The '$' has to be
             # part of lookahead group to work, instead of trailing outside of ().
             "^mode-(?!(bootloader$|download$|fastboot$|recovery$))": false
+
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: google,zuma-pmu
+    then:
+      properties:
+        '#address-cells': false
+        '#size-cells': false
+        ranges: false
+      patternProperties:
+        '^power-domain@[0-9a-f]+$': false
 
 examples:
   - |
