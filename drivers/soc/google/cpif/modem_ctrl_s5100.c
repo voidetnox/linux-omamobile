@@ -2243,8 +2243,14 @@ int s5100_set_outbound_atu(struct modem_ctl *mc, struct cp_btl *btl, loff_t *pos
 	return ret;
 }
 
+static unsigned int suspend_wait_ms;
+module_param(suspend_wait_ms, uint, 0644);
+MODULE_PARM_DESC(suspend_wait_ms, "Wait up to this long for CP2AP_WAKEUP to fall before aborting a suspend (default: 0, abort at once)");
+
 static int suspend_cp(struct modem_ctl *mc)
 {
+	unsigned int waited = 0;
+
 	if (!mc)
 		return 0;
 
@@ -2254,10 +2260,15 @@ static int suspend_cp(struct modem_ctl *mc)
 			break;
 #endif
 
-		if (mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], true) == 1) {
-			mif_err("abort suspend: cp2ap_wakeup high, ap_active %d\n",
-				mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false));
-			return -EBUSY;
+		while (mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], true) == 1) {
+			if (waited >= suspend_wait_ms) {
+				mif_err("abort suspend: cp2ap_wakeup high after %u ms, ap_active %d\n",
+					waited,
+					mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false));
+				return -EBUSY;
+			}
+			usleep_range(1000, 1500);
+			waited++;
 		}
 	} while (0);
 
@@ -2268,9 +2279,9 @@ static int suspend_cp(struct modem_ctl *mc)
 		mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 0, 0);
 	}
 #endif
-	mif_info("suspend: ap_active %d cp2ap_wakeup %d\n",
+	mif_info("suspend: ap_active %d cp2ap_wakeup %d waited %u ms\n",
 		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false),
-		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false));
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false), waited);
 
 	return 0;
 }
