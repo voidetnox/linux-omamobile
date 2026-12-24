@@ -251,10 +251,49 @@ static ssize_t pcie_event_stats_show(struct device *dev,
 	return count;
 }
 
+/*
+ * Stock with CP_LCD_NOTIFIER drives AP2CP_AP_ACTIVE from the screen, so the
+ * CP knows seconds before the freeze that the AP is idle; without the
+ * notifier the line only moves inside suspend and resume. Userspace sets it
+ * here: 0 holds the line low across suspend and resume, 1 hands it back.
+ */
+static bool ap_active_held_low;
+
+static ssize_t ap_active_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct modem_ctl *mc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n",
+			  mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false));
+}
+
+static ssize_t ap_active_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct modem_ctl *mc = dev_get_drvdata(dev);
+	bool active;
+	int ret;
+
+	ret = kstrtobool(buf, &active);
+	if (ret)
+		return ret;
+
+	ap_active_held_low = !active;
+	modem_ctrl_set_kerneltime(mc);
+	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], active, 0);
+	mif_info("ap_active %d (cp2ap_wakeup %d)\n", active,
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false));
+
+	return count;
+}
+static DEVICE_ATTR_RW(ap_active);
+
 static DEVICE_ATTR_RO(power_stats);
 static DEVICE_ATTR_RO(pcie_event_stats);
 
 static struct attribute *modem_attrs[] = {
+	&dev_attr_ap_active.attr,
 	&dev_attr_power_stats.attr,
 	&dev_attr_pcie_event_stats.attr,
 	NULL,
@@ -2216,16 +2255,22 @@ static int suspend_cp(struct modem_ctl *mc)
 #endif
 
 		if (mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], true) == 1) {
-			mif_err("abort suspend\n");
+			mif_err("abort suspend: cp2ap_wakeup high, ap_active %d\n",
+				mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false));
 			return -EBUSY;
 		}
 	} while (0);
 
 #if !IS_ENABLED(CONFIG_CP_LCD_NOTIFIER)
-	modem_ctrl_set_kerneltime(mc);
-	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 0, 0);
-	mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], true);
+	/* already low: userspace told the CP earlier, nothing to say now */
+	if (mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false)) {
+		modem_ctrl_set_kerneltime(mc);
+		mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 0, 0);
+	}
 #endif
+	mif_info("suspend: ap_active %d cp2ap_wakeup %d\n",
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false),
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false));
 
 	return 0;
 }
@@ -2253,10 +2298,15 @@ static int resume_cp(struct modem_ctl *mc)
 #endif
 
 #if !IS_ENABLED(CONFIG_CP_LCD_NOTIFIER)
-	modem_ctrl_set_kerneltime(mc);
-	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
-	mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], true);
+	if (!ap_active_held_low) {
+		modem_ctrl_set_kerneltime(mc);
+		mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
+	}
 #endif
+	mif_info("resume: ap_active %d cp2ap_wakeup %d held low %d\n",
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false),
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false),
+		 ap_active_held_low);
 
 	return 0;
 }
