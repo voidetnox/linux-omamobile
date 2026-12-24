@@ -343,14 +343,14 @@
 
 	caiman_hsi2c6_pins: hsi2c6-bus-pins {
 		samsung,pins = "gpp12-0", "gpp12-1";
-		samsung,pin-function = <3>;
-		samsung,pin-pud = <3>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 		samsung,pin-drv = <0>;
 	};
 
 	caiman_touch_reset: touch-reset-pins {
 		samsung,pins = "gpp1-1";
-		samsung,pin-function = <1>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
 		samsung,pin-val = <0>;
 	};
 };
@@ -361,10 +361,10 @@
 	/* Stock's cfg_wlanen: output, no pull, lowest drive. */
 	caiman_wlan_reg_on_pins: wlan-reg-on-pins {
 		samsung,pins = "gph3-4";
-		samsung,pin-function = <1>;
-		samsung,pin-pud = <0>;
-		samsung,pin-con-pdn = <3>;
-		samsung,pin-pud-pdn = <0>;
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <0>;
 	};
 };
@@ -391,13 +391,16 @@
 	interrupt-controller;
 	#interrupt-cells = <2>;
 	interrupt-parent = <&gic>;
-	interrupts = <0 44 4>, <0 45 4>, <0 46 4>, <0 47 4>;
+	interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
 };
 
 &gpn0 {
 	interrupt-controller;
 	#interrupt-cells = <2>;
-	interrupts = <0 0 4>;
+	interrupts = <GIC_SPI 0 IRQ_TYPE_LEVEL_HIGH>;
 };
 
 &usi6 {
