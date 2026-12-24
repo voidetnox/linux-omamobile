@@ -24,6 +24,7 @@
 #include <linux/time.h>
 #include <linux/timer.h>
 #include <linux/panic_notifier.h>
+#include <linux/ratelimit.h>
 #include <linux/soc/google/gs201-pcie-cp.h>
 #if IS_ENABLED(CONFIG_S5910)
 #include <linux/s5910.h>
@@ -131,6 +132,112 @@ static void pcie_clean_dislink(struct modem_ctl *mc)
 		mif_err("Link is disconnected!!!\n");
 }
 
+/*
+ * Dev-only: what does the CP want on each CP2AP_WAKEUP cycle? Dumps GPIOs,
+ * the control words and every ring that moved or holds data, rate limited.
+ */
+static bool wake_trace;
+module_param(wake_trace, bool, 0644);
+MODULE_PARM_DESC(wake_trace, "Log the rings, control words and GPIOs of every CP wake/link cycle (dev only, default: off)");
+
+static void wake_trace_dump(struct modem_ctl *mc, const char *ev, const char *why)
+{
+	static DEFINE_RATELIMIT_STATE(rs, 10 * HZ, 60);
+	static u32 last_legacy[IPC_MAP_MAX][4];
+	static u32 last_rx[PKTPROC_MAX_QUEUE][3];
+	static u32 last_ul[PKTPROC_UL_QUEUE_MAX][3];
+	static ktime_t last_up, last_ev;
+	struct link_device *ld;
+	struct mem_link_device *mld;
+	ktime_t now;
+	char buf[320];
+	int n, i;
+
+	if (!wake_trace || !mc || !mc->iod || !__ratelimit(&rs))
+		return;
+
+	ld = get_current_link(mc->iod);
+	mld = to_mem_link_device(ld);
+	now = ktime_get_boottime();
+	if (!strcmp(ev, "up"))
+		last_up = now;
+
+	mif_info("wake_trace: %s why=%s +%lldms since_up=%lldms pwr_on=%d held=%d c2aw=%d a2cw=%d ap_act=%d cp_act=%d\n",
+		 ev, why, ktime_ms_delta(now, last_ev), ktime_ms_delta(now, last_up),
+		 mc->pcie_powered_on, link_held,
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], false),
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_WAKEUP], false),
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], false),
+		 mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_CP_ACTIVE], false));
+	last_ev = now;
+
+	n = scnprintf(buf, sizeof(buf), "wake_trace: ctl cp2ap_msg=0x%x cp2ap_status=0x%x ap2cp_msg=0x%x ap2cp_status(pda_active)=0x%x rx_int=%u",
+		      get_ctrl_msg(&mld->cp2ap_msg), get_ctrl_msg(&mld->cp2ap_united_status),
+		      get_ctrl_msg(&mld->ap2cp_msg), get_ctrl_msg(&mld->ap2cp_united_status),
+		      mld->rx_int_count);
+	if (mld->msi_reg_base) {
+		struct msi_reg_type __iomem *r = (void __iomem *)mld->msi_reg_base;
+
+		n += scnprintf(buf + n, sizeof(buf) - n, " msi_data=0x%x msi_check=0x%x err=0x%x db_rcvd=%u db_loop=%u",
+			       ioread32(&r->msi_data), ioread32(&r->msi_check),
+			       ioread32(&r->err_report), ioread32(&r->db_received),
+			       ioread32(&r->db_loop_cnt));
+	}
+	mif_info("%s\n", buf);
+
+	n = scnprintf(buf, sizeof(buf), "wake_trace: rings");
+	for (i = 0; i < IPC_MAP_MAX; i++) {
+		struct legacy_ipc_device *d = mld->legacy_link_dev.dev[i];
+		u32 v[4];
+
+		if (!d)
+			continue;
+		v[0] = get_txq_head(d);
+		v[1] = get_txq_tail(d);
+		v[2] = get_rxq_head(d);
+		v[3] = get_rxq_tail(d);
+		if (memcmp(v, last_legacy[i], sizeof(v)) || v[0] != v[1] || v[2] != v[3])
+			n += scnprintf(buf + n, sizeof(buf) - n, " leg%d[tx %u/%u rx %u/%u d=%d/%d]", i,
+				       v[0], v[1], v[2], v[3],
+				       (int)(v[0] - last_legacy[i][0]),
+				       (int)(v[2] - last_legacy[i][2]));
+		memcpy(last_legacy[i], v, sizeof(v));
+	}
+#if IS_ENABLED(CONFIG_CP_PKTPROC)
+	for (i = 0; i < PKTPROC_MAX_QUEUE; i++) {
+		struct pktproc_queue *q = mld->pktproc.q[i];
+		u32 v[3];
+
+		if (!q || !q->fore_ptr || !q->rear_ptr)
+			continue;
+		v[0] = *q->fore_ptr;
+		v[1] = *q->rear_ptr;
+		v[2] = q->done_ptr;
+		if (memcmp(v, last_rx[i], sizeof(v)) || v[0] != v[1] || v[1] != v[2])
+			n += scnprintf(buf + n, sizeof(buf) - n, " pprx%d[fore %u rear %u done %u]",
+				       i, v[0], v[1], v[2]);
+		memcpy(last_rx[i], v, sizeof(v));
+	}
+#endif
+#if IS_ENABLED(CONFIG_CP_PKTPROC_UL)
+	for (i = 0; i < PKTPROC_UL_QUEUE_MAX; i++) {
+		struct pktproc_queue_ul *q = mld->pktproc_ul.q[i];
+		u32 v[3];
+
+		if (!q || !q->fore_ptr || !q->rear_ptr)
+			continue;
+		v[0] = *q->fore_ptr;
+		v[1] = *q->rear_ptr;
+		v[2] = q->done_ptr;
+		if (memcmp(v, last_ul[i], sizeof(v)) || v[0] != v[1] || v[1] != v[2])
+			n += scnprintf(buf + n, sizeof(buf) - n, " ppul%d[fore %u rear %u done %u]",
+				       i, v[0], v[1], v[2]);
+		memcpy(last_ul[i], v, sizeof(v));
+	}
+#endif
+	mif_info("%s%s\n", buf, n == (int)sizeof("wake_trace: rings") - 1 ? " (none moved)" : "");
+}
+
 static void cp2ap_wakeup_work(struct work_struct *work)
 {
 	struct modem_ctl *mc = container_of(work, struct modem_ctl, wakeup_work);
@@ -151,7 +258,9 @@ static void cp2ap_wakeup_work(struct work_struct *work)
 	mc->cp_power_stats.suspended = false;
 	spin_unlock_irqrestore(&mc->power_stats_lock, flags);
 
+	wake_trace_dump(mc, "wake", "cp2ap_wakeup rose");
 	s5100_poweron_pcie(mc, false);
+	wake_trace_dump(mc, "up", "after poweron");
 }
 
 static void cp2ap_suspend_work(struct work_struct *work)
@@ -173,6 +282,7 @@ static void cp2ap_suspend_work(struct work_struct *work)
 	mc->cp_power_stats.suspended = true;
 	spin_unlock_irqrestore(&mc->power_stats_lock, flags);
 
+	wake_trace_dump(mc, "down", "cp2ap_wakeup fell (suspend_work)");
 	s5100_poweroff_pcie(mc, false);
 }
 
@@ -1981,6 +2091,7 @@ static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off)
 		if (check_mem_link_tx_pending(mld) ||
 			mif_gpio_get_value(&mc->cp_gpio[CP_GPIO_CP2AP_WAKEUP], true) == 1) {
 			mif_info("Skip pci power off: condition not met\n");
+			wake_trace_dump(mc, "down-skip", "tx pending or cp2ap_wakeup high");
 			goto exit;
 		}
 	}
@@ -2017,6 +2128,7 @@ static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off)
 		in_pcie_recovery = true;
 	}
 
+	wake_trace_dump(mc, "down-do", force_off ? "forced" : "cp request");
 	mc->pcie_powered_on = false;
 
 	hold_link = keep_link && !force_off && mc->phone_state == STATE_ONLINE;
