@@ -431,6 +431,24 @@
 			try-power-role = "sink";
 		};
 	};
+
+	/*
+	 * The fuel gauge is polled and read-only, and the charger keeps its
+	 * OTP current and voltage: neither takes an interrupt or limits.
+	 */
+	fuel_gauge: fuel-gauge@36 {
+		compatible = "maxim,max77779-fg";
+		reg = <0x36>;
+		shunt-resistor-micro-ohms = <2000>;
+		power-supplies = <&charger>;
+		status = "disabled";
+	};
+
+	charger: charger@69 {
+		compatible = "maxim,max77779-charger";
+		reg = <0x69>;
+		status = "disabled";
+	};
 };
 
 &usi2_hsi0 {
