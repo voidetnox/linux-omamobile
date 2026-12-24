@@ -236,6 +236,13 @@ static void wake_trace_dump(struct modem_ctl *mc, const char *ev, const char *wh
 	}
 #endif
 	mif_info("%s%s\n", buf, n == (int)sizeof("wake_trace: rings") - 1 ? " (none moved)" : "");
+
+	{
+		char sum[400];
+
+		wake_trace_summary(mld, sum, sizeof(sum));
+		mif_info("%s\n", sum);
+	}
 }
 
 static void cp2ap_wakeup_work(struct work_struct *work)

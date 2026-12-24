@@ -40,6 +40,7 @@ static inline bool ipc_active(struct mem_link_device *mld)
 }
 
 bool check_mem_link_tx_pending(struct mem_link_device *mld);
+int wake_trace_summary(struct mem_link_device *mld, char *buf, size_t n);
 irqreturn_t shmem_tx_state_handler(int irq, void *data);
 irqreturn_t shmem_irq_handler(int irq, void *data);
 

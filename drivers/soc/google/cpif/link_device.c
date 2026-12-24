@@ -1160,6 +1160,54 @@ exit:
 		return 1;
 }
 
+/*
+ * Per-channel packet counts for cpif.wake_trace: what the pktproc rings carry
+ * and where it ends up. Plain counters, read by wake_trace_summary().
+ */
+struct wt_ch_stat {
+	u32 dl_ok, dl_err, ul_ok, ul_busy, ul_err;
+};
+static struct wt_ch_stat wt_ch[256], wt_last[256];
+static char wt_dl_sample[48], wt_ul_sample[48];
+
+static void wt_sample(char *dst, size_t n, const struct sk_buff *skb, u8 ch, int q)
+{
+	const u8 *d = skb->data;
+
+	if (skb->len < 20)
+		scnprintf(dst, n, "ch%u q%d len%u short", ch, q, skb->len);
+	else if ((d[0] >> 4) == 4)
+		scnprintf(dst, n, "ch%u q%d len%u v4 p%u", ch, q, skb->len, d[9]);
+	else if ((d[0] >> 4) == 6)
+		scnprintf(dst, n, "ch%u q%d len%u v6 p%u", ch, q, skb->len, d[6]);
+	else
+		scnprintf(dst, n, "ch%u q%d len%u b0=0x%02x", ch, q, skb->len, d[0]);
+}
+
+int wake_trace_summary(struct mem_link_device *mld, char *buf, size_t n)
+{
+	int len = scnprintf(buf, n, "wake_trace: ch");
+	int i;
+
+	for (i = 0; i < 256; i++) {
+		struct wt_ch_stat c = wt_ch[i];
+		struct wt_ch_stat *l = &wt_last[i];
+		struct io_device *iod;
+
+		if (!memcmp(&c, l, sizeof(c)))
+			continue;
+		iod = link_get_iod_with_channel(&mld->link_dev, i);
+		len += scnprintf(buf + len, n - len,
+				 " %u(%s)[dl ok+%u err+%u ul ok+%u busy+%u err+%u]", i,
+				 iod ? iod->name : "?", c.dl_ok - l->dl_ok,
+				 c.dl_err - l->dl_err, c.ul_ok - l->ul_ok,
+				 c.ul_busy - l->ul_busy, c.ul_err - l->ul_err);
+		*l = c;
+	}
+	return scnprintf(buf + len, n - len, " | last dl: %s | last ul: %s",
+			 wt_dl_sample, wt_ul_sample);
+}
+
 #if IS_ENABLED(CONFIG_CP_PKTPROC_UL)
 static enum hrtimer_restart pktproc_tx_timer_func(struct hrtimer *timer)
 {
@@ -1431,7 +1479,17 @@ static int xmit_to_cp(struct mem_link_device *mld, struct io_device *iod,
 
 #if IS_ENABLED(CONFIG_CP_PKTPROC_UL)
 	if (ld->is_ps_ch(ch) && pktproc_check_support_ul(&mld->pktproc_ul)) {
-		return xmit_ipc_to_pktproc(mld, skb);
+		int r;
+
+		wt_sample(wt_ul_sample, sizeof(wt_ul_sample), skb, ch, skb->queue_mapping);
+		r = xmit_ipc_to_pktproc(mld, skb);
+		if (r >= 0)
+			wt_ch[ch].ul_ok++;
+		else if (r == -EBUSY || r == -ENOSPC)
+			wt_ch[ch].ul_busy++;
+		else
+			wt_ch[ch].ul_err++;
+		return r;
 	} else if (ld->sbd_ipc && iod->sbd_ipc) {
 #else
 	if (ld->sbd_ipc && iod->sbd_ipc) {
@@ -1528,7 +1586,12 @@ static int pass_skb_to_net(struct mem_link_device *mld, struct sk_buff *skb)
 	}
 #endif
 
+	wt_sample(wt_dl_sample, sizeof(wt_dl_sample), skb, priv->sipc_ch, -1);
 	ret = iod->recv_net_skb(iod, ld, skb);
+	if (ret < 0)
+		wt_ch[priv->sipc_ch].dl_err++;
+	else
+		wt_ch[priv->sipc_ch].dl_ok++;
 	if (unlikely(ret < 0)) {
 		struct modem_ctl *mc = ld->mc;
 
