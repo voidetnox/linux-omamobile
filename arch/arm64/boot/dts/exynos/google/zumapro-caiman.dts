@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Google Pixel 9 Pro (caiman) board identification.
+ * Google Pixel 9 Pro (caiman): first-light board file.
  *
- * Derived from komodo, the closest board. Boot, storage, display and USB2
- * paths and the touchscreen are described here. Type-C, WLAN and GPU devices
- * remain disabled. Everything not measured on a caiman is komodo's value.
+ * Bootloader selector values from Google's GPL zumapro device tree.
+ * Copyright 2023 Google LLC.
  */
 
 /dts-v1/;
@@ -14,7 +13,8 @@
 #include <dt-bindings/input/linux-event-codes.h>
 #include "../exynos-pinctrl.h"
 #include "zumapro.dtsi"
-/* SoC reservations remain source-derived. Caiman's display handoff is added
+/*
+ * SoC reservations remain source-derived. Caiman's display handoff is added
  * below from the live address and geometry measured on the phone.
  */
 #include "zumapro-reserved-memory.dtsi"
@@ -171,15 +171,13 @@
 			alignment = <0x0 0x00200000>;
 			alloc-ranges = <0x0 0x80000000 0x80000000>;
 		};
-
 	};
 };
 
 &decon0 {
-	compatible = "google,zumapro-decon";
 	memory-region = <&caiman_display_pool>, <&caiman_boot_fb>;
 	memory-region-names = "pool", "boot-framebuffer";
-	status = "okay";
+	status = "disabled";
 };
 
 /* Service both boot-enabled cluster watchdogs during early Linux startup. */
@@ -259,36 +257,6 @@
 			};
 		};
 	};
-
-	pmic_sub: pmic-2 {
-		compatible = "samsung,s2mpg15-pmic";
-
-		regulators {
-			sensor_3v3: ldo5s {
-				regulator-name = "sensor-3v3";
-			};
-
-			sensor_1v8: ldo7s {
-				regulator-name = "sensor-1v8";
-			};
-		};
-	};
-};
-
-/*
- * The AoC's firmware is the board's own signed image; the board id and
- * revision are stock's for caiman (aoc-board-cfg "CM4"). The node stays
- * disabled: a bring-up overlay enables it with Trusty, the GSA and the
- * mailboxes.
- */
-&aoc {
-	memory-region = <&aoc_reserved>;
-	firmware-name = "aoc-caiman.bin";
-	google,board-id = <0x40902>;
-	google,board-rev = <0x10000>;
-	google,gnss-type = <2>;
-	sensor-1v8-supply = <&sensor_1v8>;
-	sensor-3v3-supply = <&sensor_3v3>;
 };
 
 &ap2apm_mailbox {
@@ -358,7 +326,7 @@
 &pinctrl_hsi2 {
 	status = "okay";
 
-	/* Stock's cfg_wlanen: output, no pull, lowest drive. */
+	/* Google's zuma-caimito-wlan.dtsi cfg_wlanen: output, no pull, DRV_X1. */
 	caiman_wlan_reg_on_pins: wlan-reg-on-pins {
 		samsung,pins = "gph3-4";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
@@ -515,7 +483,8 @@
 		wifi@0,0 {
 			/*
 			 * BCM4390 b1, PCI 14e4:4438, as read by Google's driver
-			 * on a caiman. Firmware: brcm/brcmfmac4390b1-pcie.google,zumapro-caiman.*
+			 * on a caiman. Firmware:
+			 * brcm/brcmfmac4390b1-pcie.google,zumapro-caiman.*
 			 */
 			compatible = "pci14e4,4438";
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
