@@ -537,3 +537,58 @@
 	operating-points-v2 = <&caiman_gpu_opp>;
 	status = "disabled";
 };
+
+/*
+ * Per-core C2 (core power-down), the values of Google's zumapro-cpu.dtsi:
+ * the A520 cores, the A720 cores and the X4 each have their own latencies.
+ * There is no cluster state: powering down cluster 0 stops ACPM answering
+ * DVFS and resets the phone. s2idle through C2 never woke on tegu; sleep
+ * must disable cpuidle/state1 until it does.
+ */
+&{/cpus} {
+	idle-states {
+		entry-method = "psci";
+
+		klein_cpu_sleep: cpu-klein-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <70>;
+			exit-latency-us = <160>;
+			min-residency-us = <2000>;
+			status = "disabled";
+		};
+
+		makalu_cpu_sleep: cpu-makalu-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <150>;
+			exit-latency-us = <190>;
+			min-residency-us = <2500>;
+			status = "disabled";
+		};
+
+		makaluelp_cpu_sleep: cpu-makaluelp-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <235>;
+			exit-latency-us = <220>;
+			min-residency-us = <3500>;
+			status = "disabled";
+		};
+	};
+};
+
+&cpu0 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu1 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu2 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu3 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu4 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu5 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu6 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu7 { cpu-idle-states = <&makaluelp_cpu_sleep>; };
