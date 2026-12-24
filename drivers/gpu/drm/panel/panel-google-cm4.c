@@ -13,6 +13,7 @@
  */
 
 #include <linux/backlight.h>
+#include <linux/delay.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -33,8 +34,8 @@
 #define CM4_MIN_DBV_DEFAULT	176
 /* Write Control Display: brightness control on, no HBM, no dimming */
 #define CM4_WRCTRLD_BCTRL	0x20
-/* Display Pixel Off: Google's panel sends it when the backlight is blanked */
-#define CM4_PIXEL_OFF		0x22
+/* time the panel needs after display off, as in Google's disable */
+#define CM4_DISPLAY_OFF_MS	20
 
 static unsigned int min_dbv = CM4_MIN_DBV_DEFAULT;
 module_param(min_dbv, uint, 0644);
@@ -45,8 +46,8 @@ struct cm4 {
 	struct mipi_dsi_device *dsi;
 	/* serialises the backlight's writes */
 	struct mutex lock;
-	/* the panel is in pixel off, which only normal mode (0x13) ends */
-	bool pixel_off;
+	/* the panel is in display off, which display on (0x29) ends */
+	bool display_off;
 	/* WRCTRLD goes out before the first brightness write, once */
 	bool bctrl_set;
 };
@@ -143,20 +144,28 @@ static int cm4_bl_update_status(struct backlight_device *bl)
 	guard(mutex)(&ctx->lock);
 
 	if (backlight_is_blank(bl)) {
-		if (ctx->pixel_off)
+		if (ctx->display_off)
 			return 0;
-		ret = mipi_dsi_dcs_write(dsi, CM4_PIXEL_OFF, NULL, 0);
+		/* DBV 0 first, as pixel off alone left the panel lit */
+		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, 0);
 		if (ret < 0)
 			return ret;
-		ctx->pixel_off = true;
+		ret = mipi_dsi_dcs_set_display_off(dsi);
+		if (ret < 0)
+			return ret;
+		msleep(CM4_DISPLAY_OFF_MS);
+		ctx->display_off = true;
 		return 0;
 	}
 
-	if (ctx->pixel_off) {
+	if (ctx->display_off) {
+		ret = mipi_dsi_dcs_set_display_on(dsi);
+		if (ret < 0)
+			return ret;
 		ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_ENTER_NORMAL_MODE, NULL, 0);
 		if (ret < 0)
 			return ret;
-		ctx->pixel_off = false;
+		ctx->display_off = false;
 	}
 
 	if (!ctx->bctrl_set) {
