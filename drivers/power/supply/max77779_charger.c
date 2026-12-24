@@ -7,8 +7,8 @@
  * driver reports what it is doing and can stop charging: inhibit-charge puts
  * it in buck-only mode, so the battery is no longer charged and USB powers
  * the system, though with the battery near full the battery still supplies
- * part of the load. For host mode it supplies VBUS (its chgin-otg
- * regulator).
+ * part of the load. The charge thresholds do the same by the battery's
+ * capacity. For host mode it supplies VBUS (its chgin-otg regulator).
  *
  * With a monitored-battery that gives constant-charge-voltage-max-microvolt,
  * constant-charge-current-max-microamp and both temperature ranges, it also
@@ -71,6 +71,13 @@
 #define  MAX77779_CHGIN_ILIM		GENMASK(6, 0)
 
 #define MAX77779_POLL_MS		10000
+/* Resume this far below the end threshold when the start threshold is 0 or not below it */
+#define MAX77779_RESUME_GAP		5
+
+static char *battery_psy = "max77779-battery";
+module_param(battery_psy, charp, 0444);
+MODULE_PARM_DESC(battery_psy, "Battery power supply whose capacity the charge thresholds follow");
+
 /*
  * How long an external OTG boost can go on driving CHGIN after a reset: the
  * Pixel 9a's RT9470 keeps its OTG bit through a warm reset, and its own
@@ -130,6 +137,10 @@ struct max77779_charger {
 	int cv_found_uv;
 	int cv_uv;
 	bool too_hot_or_cold;
+	/* Charging stopped at the end threshold; both thresholds in percent */
+	bool stopped;
+	int end;
+	int start;
 	/* the battery's temperature range, -1 before the first reading */
 	int temp_range;
 	/* a reading was missed since the last one that came */
@@ -204,13 +215,20 @@ static int max77779_charger_set_mode(struct max77779_charger *chg,
 
 /*
  * The mode to go back to when nothing else holds the charger: buck only
- * while userspace inhibits charging or the battery is too hot or too cold
- * to charge, charging and buck otherwise. Under chg->lock.
+ * while userspace inhibits charging, the battery is too hot or too cold
+ * to charge or its capacity is at the end threshold, charging and buck
+ * otherwise. Under chg->lock.
  */
 static unsigned int max77779_charger_idle_mode(struct max77779_charger *chg)
 {
-	return chg->held || chg->too_hot_or_cold ? MAX77779_MODE_BUCK :
-						   MAX77779_MODE_CHG_BUCK;
+	return chg->held || chg->too_hot_or_cold || chg->stopped ?
+	       MAX77779_MODE_BUCK : MAX77779_MODE_CHG_BUCK;
+}
+
+/* Charging resumes at the start threshold, or MAX77779_RESUME_GAP below the end */
+static int max77779_charger_resume_at(int end, int start)
+{
+	return start && start < end ? start : max(end - MAX77779_RESUME_GAP, 0);
 }
 
 /* CHG_CV_PRM: 4.0 V + 10 mV steps to 0x37 (4.55 V), then 3.8 and 3.9 V */
@@ -310,7 +328,7 @@ static int max77779_charger_status(struct max77779_charger *chg, int *status)
 
 	if (!(ok & MAX77779_INPUT_OK))
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (chg->held || chg->too_hot_or_cold)
+	else if (chg->held || chg->too_hot_or_cold || READ_ONCE(chg->stopped))
 		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		switch (FIELD_GET(MAX77779_CHG_DTLS, dtls)) {
@@ -342,7 +360,8 @@ static int max77779_charger_charge_type(struct max77779_charger *chg, int *type)
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->too_hot_or_cold) {
+	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->too_hot_or_cold ||
+	    READ_ONCE(chg->stopped)) {
 		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
 	}
@@ -425,6 +444,16 @@ static int max77779_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		val->intval = chg->behaviour;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		/* The level in force: 75 for an end of 80 and a start of 0 */
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->end >= 100 ? chg->start :
+				      max77779_charger_resume_at(chg->end, chg->start);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->end;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -452,6 +481,28 @@ static int max77779_charger_set_property(struct power_supply *psy,
 		return 0;
 	}
 
+	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD ||
+	    psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD) {
+		bool is_end = psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+
+		/* Each is checked on its own, so the order of two writes does not matter */
+		if (is_end ? val->intval < 1 || val->intval > 100 :
+			     val->intval < 0 || val->intval >= 100)
+			return -EINVAL;
+		scoped_guard(mutex, &chg->lock) {
+			if (is_end) {
+				chg->end = val->intval;
+				if (chg->start >= chg->end)
+					chg->start = 0;
+			} else {
+				chg->start = val->intval;
+			}
+		}
+		/* Apply now, not at the next poll */
+		mod_delayed_work(system_freezable_wq, &chg->poll, 0);
+		return 0;
+	}
+
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
 		return -EINVAL;
 	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
@@ -464,7 +515,7 @@ static int max77779_charger_set_property(struct power_supply *psy,
 		if (chg->otg)
 			return -EBUSY;
 		if (hold != chg->held && !chg->too_hot_or_cold) {
-			ret = max77779_charger_set_mode(chg, hold ?
+			ret = max77779_charger_set_mode(chg, hold || chg->stopped ?
 							MAX77779_MODE_BUCK :
 							MAX77779_MODE_CHG_BUCK);
 			if (ret)
@@ -483,7 +534,9 @@ static int max77779_charger_property_is_writeable(struct power_supply *psy,
 						  enum power_supply_property psp)
 {
 	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR ||
-	       psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
+	       psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 /* The USB-C port's supply (TCPM) changed: follow its current_max. */
@@ -522,6 +575,8 @@ static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static const struct power_supply_desc max77779_charger_desc = {
@@ -810,6 +865,62 @@ static void max77779_charger_update_cv(struct max77779_charger *chg)
 		 bt.temp / 10, abs(bt.temp % 10), uv);
 }
 
+/*
+ * Stop charging (buck only) once the battery's capacity reaches the end
+ * threshold, and resume at the level max77779_charger_resume_at() gives.
+ * At 100 this reads nothing and writes nothing. A capacity that cannot be
+ * read leaves the state as it was.
+ */
+static void max77779_charger_thresholds(struct max77779_charger *chg)
+{
+	union power_supply_propval cap;
+	struct power_supply *bat;
+	bool stop;
+	int end, start;
+
+	scoped_guard(mutex, &chg->lock) {
+		end = chg->end;
+		start = chg->start;
+		stop = chg->stopped;
+	}
+	if (end >= 100 && !stop)
+		return;
+
+	if (end >= 100) {
+		stop = false;
+	} else {
+		bat = power_supply_get_by_name(battery_psy);
+		if (!bat)
+			return;
+		if (power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &cap)) {
+			power_supply_put(bat);
+			return;
+		}
+		power_supply_put(bat);
+		stop = stop ? cap.intval > max77779_charger_resume_at(end, start) :
+			      cap.intval >= end;
+	}
+
+	guard(mutex)(&chg->lock);
+	if (stop == chg->stopped)
+		return;
+	chg->stopped = stop;
+	/*
+	 * While the boost sources VBUS, or an OTG session a reset cut short
+	 * is still open, the mode is theirs: they put back the idle mode,
+	 * which follows stopped, when they end. A failed write is tried again
+	 * at the next poll.
+	 */
+	if (!chg->otg && !chg->otg_left &&
+	    max77779_charger_set_mode(chg, max77779_charger_idle_mode(chg))) {
+		chg->stopped = !stop;
+		return;
+	}
+	dev_info(chg->dev, "charging %s at the %d%% threshold\n",
+		 stop ? "stopped" : "resumed", stop ? end : max77779_charger_resume_at(end, start));
+	power_supply_changed(chg->psy);
+}
+
 /* Tell the gauge and userspace when the input or the charge state changes. */
 static void max77779_charger_poll(struct work_struct *work)
 {
@@ -817,6 +928,7 @@ static void max77779_charger_poll(struct work_struct *work)
 		container_of(to_delayed_work(work), struct max77779_charger, poll);
 	unsigned int ok = 0, dtls = 0, now;
 
+	max77779_charger_thresholds(chg);
 	max77779_charger_update_cv(chg);
 
 	if (!regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok) &&
@@ -853,7 +965,8 @@ static void max77779_charger_restore(void *data)
 		regulator_disable(chg->boost);
 	if (chg->info && chg->cv_uv && chg->cv_uv != chg->cv_found_uv)
 		max77779_charger_write_cv(chg, chg->cv_found_uv);
-	if (chg->held || chg->otg || chg->otg_left || chg->too_hot_or_cold)
+	if (chg->held || chg->otg || chg->otg_left || chg->too_hot_or_cold ||
+	    chg->stopped)
 		max77779_charger_set_mode(chg, MAX77779_MODE_CHG_BUCK);
 }
 
@@ -861,7 +974,7 @@ static void max77779_charger_cancel_poll(void *data)
 {
 	struct max77779_charger *chg = data;
 
-	cancel_delayed_work_sync(&chg->poll);
+	disable_delayed_work_sync(&chg->poll);
 }
 
 static int max77779_charger_probe(struct i2c_client *client)
@@ -882,6 +995,7 @@ static int max77779_charger_probe(struct i2c_client *client)
 	chg->temp_range = -1;
 	i2c_set_clientdata(client, chg);
 	chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	chg->end = 100;
 	chg->last = ~0U;
 	INIT_DELAYED_WORK(&chg->poll, max77779_charger_poll);
 
@@ -1017,7 +1131,7 @@ static void max77779_charger_shutdown(struct i2c_client *client)
 {
 	struct max77779_charger *chg = i2c_get_clientdata(client);
 
-	cancel_delayed_work_sync(&chg->poll);
+	disable_delayed_work_sync(&chg->poll);
 	max77779_charger_restore(chg);
 }
 

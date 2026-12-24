@@ -479,10 +479,11 @@ config CHARGER_MAX77779
 	select REGMAP_I2C
 	help
 	  Say Y or M here to report the state of the charger in the Maxim
-	  MAX77779 power management IC, found in the Google Pixel 9a and
-	  Pixel 9 Pro XL, and to let userspace stop and restart charging.
-	  It sets the input current limit from the USB-C port's supply,
-	  and supplies VBUS to a device on the USB port. With a monitored
+	  MAX77779 power management IC, found in Google Pixel phones, and
+	  to let userspace stop and restart charging, by hand or at a
+	  charge threshold of the MAX77779 fuel gauge's capacity. It sets
+	  the input current limit from the USB-C port's supply, and
+	  supplies VBUS to a device on the USB port. With a monitored
 	  battery it sets the charge voltage from the battery's
 	  temperature and keeps the charge current at or below the
 	  battery's maximum; otherwise it keeps the charge current and
