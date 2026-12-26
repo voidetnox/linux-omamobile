@@ -233,6 +233,7 @@ struct gs201_pcie {
 	int irq;
 	struct irq_domain *intx_domain;
 	raw_spinlock_t lock;
+	u32 saved_irq_en[3];
 };
 
 #define to_gs201_pcie(x)	dev_get_drvdata((x)->dev)
@@ -1414,12 +1415,49 @@ static const struct of_device_id gs201_pcie_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, gs201_pcie_of_match);
 
+static int gs201_pcie_suspend_noirq(struct device *dev)
+{
+	struct gs201_pcie *gp = dev_get_drvdata(dev);
+
+	gp->saved_irq_en[0] = gs201_elbi_readl(gp, GS201_ELBI_IRQ0_EN);
+	gp->saved_irq_en[1] = gs201_elbi_readl(gp, GS201_ELBI_IRQ1_EN);
+	gp->saved_irq_en[2] = gs201_elbi_readl(gp, GS201_ELBI_IRQ2_EN);
+
+	return 0;
+}
+
+static int gs201_pcie_resume_noirq(struct device *dev)
+{
+	struct gs201_pcie *gp = dev_get_drvdata(dev);
+	unsigned long flags;
+	u32 en0 = gs201_elbi_readl(gp, GS201_ELBI_IRQ0_EN);
+
+	dev_info(dev, "ELBI IRQ0_EN %#x after resume, %#x before\n",
+		 en0, gp->saved_irq_en[0]);
+
+	raw_spin_lock_irqsave(&gp->lock, flags);
+	/* Drop events latched across the sleep: the status bits are W1C */
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ0, gs201_elbi_readl(gp, GS201_ELBI_IRQ0));
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ1, gs201_elbi_readl(gp, GS201_ELBI_IRQ1));
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ2, gs201_elbi_readl(gp, GS201_ELBI_IRQ2));
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ0_EN, gp->saved_irq_en[0]);
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ1_EN, gp->saved_irq_en[1]);
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ2_EN, gp->saved_irq_en[2]);
+	raw_spin_unlock_irqrestore(&gp->lock, flags);
+
+	return 0;
+}
+
+static DEFINE_NOIRQ_DEV_PM_OPS(gs201_pcie_pm_ops, gs201_pcie_suspend_noirq,
+			       gs201_pcie_resume_noirq);
+
 static struct platform_driver gs201_pcie_driver = {
 	.probe	= gs201_pcie_probe,
 	.remove	= gs201_pcie_remove,
 	.driver = {
 		.name		= "gs201-pcie",
 		.of_match_table	= gs201_pcie_of_match,
+		.pm		= pm_sleep_ptr(&gs201_pcie_pm_ops),
 	},
 };
 module_platform_driver(gs201_pcie_driver);
