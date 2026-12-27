@@ -54,14 +54,17 @@
 #define GS201_ELBI_IRQ1_LINK_DOWN	BIT(10)
 #define GS201_ELBI_IRQ2			0x008
 #define GS201_ELBI_IRQ2_CPL_TIMEOUT	BIT(24)
+#define GS201_ELBI_IRQ0_PM_TO_ACK	BIT(29)
 #define GS201_ELBI_IRQ0_EN		0x010
 #define GS201_ELBI_IRQ1_EN		0x014
 #define GS201_ELBI_IRQ2_EN		0x018
 #define GS201_ELBI_LTSSM_EN		0x054
+#define GS201_ELBI_APP_REQ_EXIT_L1_NOW	0x06c
 #define GS201_ELBI_DEVICE_TYPE		0x080
 #define GS201_ELBI_DEVICE_TYPE_RC	0x4
 #define GS201_ELBI_LTSSM_STATE		0x2c8
 #define GS201_ELBI_LTSSM_STATE_MASK	GENMASK(5, 0)
+#define GS201_ELBI_XMIT_PME_TURNOFF	0x118
 #define GS201_ELBI_PM_DSTATE		0x2e8
 #define GS201_ELBI_PM_DSTATE_MASK	GENMASK(1, 0)
 #define GS201_ELBI_IA_IRQ_SEL		0x388
@@ -125,12 +128,19 @@
 #define GS201_CMU_QCH_PCIE_FIRST	0x3040
 #define GS201_CMU_QCH_PCIE_LAST		0x3064
 
+/* Root port registers the sleep link cycle puts back (DBI is reset with the link) */
+#define GS201_RP_REGS			9
+
 /* Samsung's root port IDs */
 #define GS201_PCIE_VENDOR_ID		PCI_VENDOR_ID_SAMSUNG
 #define GS201_PCIE_DEVICE_ID		0xeced
 
 /* Google waits 20 ms after releasing PERST# before link training */
 #define GS201_PERST_DELAY_US		20000
+
+/* PME_Turn_Off: wait this long for the PME_TO_Ack and for L2 (PCIe 5.3.3.2.1) */
+#define GS201_L2_POLL_US		10
+#define GS201_L2_TIMEOUT_US		20000
 
 /* Google polls 4800 x 10 us for L0, then retries the whole sequence */
 #define GS201_LINK_POLL_US		10
@@ -172,6 +182,11 @@ static unsigned int trace_delay_ms = 20;
 module_param(trace_delay_ms, uint, 0644);
 MODULE_PARM_DESC(trace_delay_ms, "Sleep after each trace line, in ms (default 20)");
 
+static bool sleep_link_off = true;
+module_param(sleep_link_off, bool, 0644);
+MODULE_PARM_DESC(sleep_link_off,
+		 "Take the link down in system sleep when every endpoint is in D3, as stock does, and train it again on resume (default: true; false keeps it up in L1)");
+
 static bool use_ia = true;
 module_param(use_ia, bool, 0444);
 MODULE_PARM_DESC(use_ia,
@@ -197,10 +212,14 @@ MODULE_PARM_DESC(cmu_acg_off,
  *	the soft power reset before the PHY powers down, as Google's
  *	exynos_pcie_rc_poweroff() does for the zuma family. Only zumapro so
  *	far: it hasn't run on a zuma board here.
+ * @sleep_link_off: system sleep may power the link down (PME_Turn_Off, L2,
+ *	PERST#, PHY off) and train it again on resume. Only zumapro so far:
+ *	the ELBI messages are the ones its modem link uses.
  */
 struct gs201_pcie_soc_data {
 	bool ctrl_reset_before_phy;
 	bool pwr_reset_before_phy_off;
+	bool sleep_link_off;
 	bool phy_supplies;
 	bool skip_cmu;
 	bool noncoherent_only;
@@ -234,6 +253,8 @@ struct gs201_pcie {
 	struct irq_domain *intx_domain;
 	raw_spinlock_t lock;
 	u32 saved_irq_en[3];
+	bool link_cycled;	/* the last sleep took the link down */
+	u32 rp_saved[GS201_RP_REGS];
 };
 
 #define to_gs201_pcie(x)	dev_get_drvdata((x)->dev)
@@ -1404,6 +1425,7 @@ static const struct gs201_pcie_soc_data zuma_pcie_data = {
 static const struct gs201_pcie_soc_data zumapro_pcie_data = {
 	.ctrl_reset_before_phy = true,
 	.pwr_reset_before_phy_off = true,
+	.sleep_link_off = true,
 };
 
 static const struct of_device_id gs201_pcie_of_match[] = {
@@ -1415,13 +1437,156 @@ static const struct of_device_id gs201_pcie_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, gs201_pcie_of_match);
 
+/* Bridge window and bus number registers: the controller's reset clears them */
+static const u16 gs201_rp_offs[GS201_RP_REGS] = {
+	PCI_COMMAND, PCI_PRIMARY_BUS, PCI_IO_BASE, PCI_MEMORY_BASE,
+	PCI_PREF_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
+	PCI_IO_BASE_UPPER16, PCI_INTERRUPT_LINE,
+};
+
+static void gs201_pcie_rp_save(struct gs201_pcie *gp)
+{
+	unsigned int i;
+
+	for (i = 0; i < GS201_RP_REGS; i++)
+		gp->rp_saved[i] = dw_pcie_readl_dbi(&gp->pci, gs201_rp_offs[i]);
+}
+
+static void gs201_pcie_rp_restore(struct gs201_pcie *gp)
+{
+	struct dw_pcie *pci = &gp->pci;
+	unsigned int i;
+
+	for (i = 0; i < GS201_RP_REGS; i++) {
+		u16 off = gs201_rp_offs[i];
+		u32 val = gp->rp_saved[i];
+
+		/* The upper halves of these dwords are W1C status bits */
+		if (off == PCI_COMMAND || off == PCI_IO_BASE)
+			dw_pcie_writew_dbi(pci, off, val);
+		else if (off == PCI_INTERRUPT_LINE)
+			dw_pcie_writew_dbi(pci, PCI_BRIDGE_CONTROL, val >> 16);
+		else
+			dw_pcie_writel_dbi(pci, off, val);
+	}
+}
+
+static int gs201_pcie_ep_active(struct pci_dev *pdev, void *data)
+{
+	bool *active = data;
+
+	/* The root port itself is not an endpoint */
+	if (!pci_is_root_bus(pdev->bus) &&
+	    pdev->current_state != PCI_D3hot && pdev->current_state != PCI_D3cold)
+		*active = true;
+
+	return 0;
+}
+
+/*
+ * PME_Turn_Off as exynos_pcie_rc_poweroff() sends it: leave L1 first, then
+ * wait for the PME_TO_Ack and for L2. A device that does not answer does not
+ * hold the sleep up: the spec lets the host go on after the timeout.
+ */
+static void gs201_pcie_pme_turn_off(struct gs201_pcie *gp)
+{
+	u32 ack, ltssm;
+	int ret, ret_l2;
+
+	gs201_elbi_writel(gp, GS201_ELBI_APP_REQ_EXIT_L1_NOW, 1);
+	gs201_elbi_rmw(gp, GS201_ELBI_REQ_EXIT_L1_MODE,
+		       GS201_ELBI_APP_REQ_EXIT_L1_MODE,
+		       GS201_ELBI_L1_REQ_NAK_MASTER);
+	gs201_elbi_writel(gp, GS201_ELBI_XMIT_PME_TURNOFF, 1);
+	ret = readl_poll_timeout(gp->elbi + GS201_ELBI_IRQ0, ack,
+				 ack & GS201_ELBI_IRQ0_PM_TO_ACK,
+				 GS201_L2_POLL_US, GS201_L2_TIMEOUT_US);
+	gs201_elbi_writel(gp, GS201_ELBI_XMIT_PME_TURNOFF, 0);
+	ret_l2 = readl_poll_timeout(gp->elbi + GS201_ELBI_LTSSM_STATE, ltssm,
+				    FIELD_GET(GS201_ELBI_LTSSM_STATE_MASK, ltssm) ==
+				    DW_PCIE_LTSSM_L2_IDLE,
+				    GS201_L2_POLL_US, GS201_L2_TIMEOUT_US);
+	gs201_elbi_writel(gp, GS201_ELBI_IRQ0, GS201_ELBI_IRQ0_PM_TO_ACK);
+
+	dev_info(gp->pci.dev, "sleep: PME_TO_Ack %s, L2 %s (LTSSM %#lx)\n",
+		 ret ? "missing" : "seen", ret_l2 ? "not reached" : "reached",
+		 FIELD_GET(GS201_ELBI_LTSSM_STATE_MASK, ltssm));
+}
+
+/*
+ * The endpoints are in D3hot and the host is going down: take the link down
+ * the way stock does while the endpoint's power (WL_REG_ON) stays up, so a
+ * firmware that keeps running finds PERST# and a fresh link when the host is
+ * back. Without it the link idles in L1 and the BCM4390 does not answer
+ * after a long sleep.
+ */
+static void gs201_pcie_link_cycle_down(struct gs201_pcie *gp)
+{
+	gs201_pcie_rp_save(gp);
+	gs201_pcie_pme_turn_off(gp);
+
+	gpiod_set_value_cansleep(gp->perst, 1);
+	gs201_pcie_disable_irqs(gp);
+	gs201_pcie_pwr_reset_before_phy_off(gp);
+	gs201_pcie_phy_off(gp);
+	gp->link_cycled = true;
+	dev_info(gp->pci.dev, "sleep: link down, PHY powered down\n");
+}
+
+static int gs201_pcie_link_cycle_up(struct gs201_pcie *gp)
+{
+	struct dw_pcie *pci = &gp->pci;
+	ktime_t start = ktime_get();
+	int ret;
+
+	ret = gs201_pcie_stage_phy(gp);
+	if (ret) {
+		dev_err(pci->dev, "sleep: PHY power-on failed: %d\n", ret);
+		return ret;
+	}
+
+	gs201_pcie_stage_ctrl(gp, true);
+	ret = dw_pcie_setup_rc(&pci->pp);
+	if (!ret)
+		ret = gs201_pcie_start_link(pci);
+	if (!ret)
+		ret = dw_pcie_wait_for_link(pci);
+	if (ret) {
+		dev_err(pci->dev, "sleep: link did not come back: %d (LTSSM %#x)\n",
+			ret, gs201_elbi_readl(gp, GS201_ELBI_LTSSM_STATE));
+		return ret;
+	}
+
+	gs201_pcie_rp_restore(gp);
+	dev_info(pci->dev, "sleep: link up after %lld ms, root port windows restored\n",
+		 ktime_ms_delta(ktime_get(), start));
+
+	return 0;
+}
+
 static int gs201_pcie_suspend_noirq(struct device *dev)
 {
 	struct gs201_pcie *gp = dev_get_drvdata(dev);
+	bool active = false;
 
 	gp->saved_irq_en[0] = gs201_elbi_readl(gp, GS201_ELBI_IRQ0_EN);
 	gp->saved_irq_en[1] = gs201_elbi_readl(gp, GS201_ELBI_IRQ1_EN);
 	gp->saved_irq_en[2] = gs201_elbi_readl(gp, GS201_ELBI_IRQ2_EN);
+	gp->link_cycled = false;
+
+	if (!sleep_link_off || !gp->data->sleep_link_off)
+		return 0;
+
+	if (!gs201_pcie_link_up(&gp->pci))
+		return 0;
+
+	pci_walk_bus(gp->pci.pp.bridge->bus, gs201_pcie_ep_active, &active);
+	if (active) {
+		dev_info(dev, "sleep: an endpoint is not in D3, link stays up\n");
+		return 0;
+	}
+
+	gs201_pcie_link_cycle_down(gp);
 
 	return 0;
 }
@@ -1430,8 +1595,15 @@ static int gs201_pcie_resume_noirq(struct device *dev)
 {
 	struct gs201_pcie *gp = dev_get_drvdata(dev);
 	unsigned long flags;
-	u32 en0 = gs201_elbi_readl(gp, GS201_ELBI_IRQ0_EN);
+	int ret = 0;
+	u32 en0;
 
+	if (gp->link_cycled) {
+		ret = gs201_pcie_link_cycle_up(gp);
+		gp->link_cycled = false;
+	}
+
+	en0 = gs201_elbi_readl(gp, GS201_ELBI_IRQ0_EN);
 	dev_info(dev, "ELBI IRQ0_EN %#x after resume, %#x before\n",
 		 en0, gp->saved_irq_en[0]);
 
@@ -1445,7 +1617,7 @@ static int gs201_pcie_resume_noirq(struct device *dev)
 	gs201_elbi_writel(gp, GS201_ELBI_IRQ2_EN, gp->saved_irq_en[2]);
 	raw_spin_unlock_irqrestore(&gp->lock, flags);
 
-	return 0;
+	return ret;
 }
 
 static DEFINE_NOIRQ_DEV_PM_OPS(gs201_pcie_pm_ops, gs201_pcie_suspend_noirq,
