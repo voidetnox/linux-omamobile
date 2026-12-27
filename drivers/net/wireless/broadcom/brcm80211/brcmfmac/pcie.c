@@ -48,6 +48,7 @@
 #include "chip.h"
 #include "core.h"
 #include "common.h"
+#include "fwil.h"
 
 
 enum brcmf_pcie_state {
@@ -3553,6 +3554,14 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
 
+	/*
+	 * The PCI core arms PME on the way into D3 for a device that may wake
+	 * the host. Without WoWLAN nothing is meant to, and a PME left armed
+	 * when the root complex takes the link down is noise on resume.
+	 */
+	if (brcmf_pcie_is_4389_family(devinfo))
+		device_set_wakeup_enable(dev, devinfo->wowl_enabled);
+
 	WRITE_ONCE(devinfo->mbdata_completed, false);
 	devinfo->d3_ack_via = NULL;
 	start = ktime_get();
@@ -3607,11 +3616,83 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 }
 
 
+/*
+ * A PERST# on the link, which the host's root complex sends in system sleep,
+ * resets the endpoint's window registers (they sit in its config space, and
+ * the PCI core restores only the standard ones), and may reset the PCIe
+ * core's registers while the ARM goes on running. Broadcom's driver writes
+ * the BAR1 window back before it enables the device again (bcmdhd
+ * dhdpcie_resume_dev()); the BAR0 window and the subsystem control bit that
+ * makes the BARs coherent are put back here too.
+ */
+static void brcmf_pcie_restore_windows(struct brcmf_pciedev_info *devinfo)
+{
+	unsigned long flags;
+
+	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+	spin_lock_irqsave(&devinfo->tcm_lock, flags);
+	pci_write_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
+			       devinfo->tcm_win);
+	spin_unlock_irqrestore(&devinfo->tcm_lock, flags);
+	brcmf_pcie_set_bar_coherent(devinfo);
+}
+
+#define BRCMF_PCIE_SHARED_FLAGS_STABLE	(BRCMF_PCIE_SHARED_VERSION_MASK | \
+					 BRCMF_PCIE_SHARED_USE_MAILBOX | \
+					 BRCMF_PCIE_SHARED_HOSTRDY_DB1 | \
+					 BRCMF_PCIE_SHARED_DAR)
+
+/*
+ * Did the device keep its state through the sleep? Its interrupt mask
+ * register is set by the running firmware, so it reads zero after a power
+ * loss. A link that went down and came up again may clear that register
+ * without touching the firmware, so for the BCM4389 family look at the
+ * shared area in RAM too: the host-ready doorbell and the first dcmd decide
+ * whether the firmware still answers.
+ */
+static bool brcmf_pcie_fw_state_kept(struct brcmf_pciedev_info *devinfo)
+{
+	u32 val;
+
+	brcmf_pcie_restore_windows(devinfo);
+
+	val = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
+	if (val == U32_MAX)
+		return false;
+	if (val)
+		return true;
+	if (!brcmf_pcie_is_4389_family(devinfo) ||
+	    !brcmf_pcie_valid_ram_range(devinfo, devinfo->shared.tcm_base_address,
+					sizeof(u32)))
+		return false;
+
+	val = brcmf_pcie_read_tcm32(devinfo, devinfo->shared.tcm_base_address);
+	return val != U32_MAX &&
+	       !((val ^ devinfo->shared.flags) & BRCMF_PCIE_SHARED_FLAGS_STABLE);
+}
+
+/*
+ * The first dcmd after the host-ready doorbell tells a firmware that
+ * answers from one that does not: nothing else comes back from it (no
+ * mailbox data, no D0 acknowledgment). Bounded by the dcmd timeout.
+ */
+static bool brcmf_pcie_fw_answers(struct brcmf_bus *bus)
+{
+	struct brcmf_if *ifp = bus->drvr ? bus->drvr->iflist[0] : NULL;
+	u32 ver;
+
+	if (!ifp)
+		return true;
+
+	return brcmf_fil_cmd_int_get(ifp, BRCMF_C_GET_VERSION, &ver) == 0;
+}
+
 static int brcmf_pcie_pm_leave_D3(struct device *dev)
 {
 	struct brcmf_pciedev_info *devinfo;
 	struct brcmf_bus *bus;
 	struct pci_dev *pdev;
+	ktime_t start = ktime_get();
 	int err;
 
 	brcmf_dbg(PCIE, "Enter\n");
@@ -3620,8 +3701,11 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	devinfo = bus->bus_priv.pcie->devinfo;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
+	if (brcmf_pcie_is_4389_family(devinfo))
+		device_wakeup_enable(dev);
+
 	/* Check if device is still up and running, if so we are ready */
-	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask) != 0) {
+	if (brcmf_pcie_fw_state_kept(devinfo)) {
 		brcmf_dbg(PCIE, "Try to wakeup device....\n");
 		/*
 		 * With mailbox data as control messages there is no D0 inform:
@@ -3646,7 +3730,17 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 		brcmf_pcie_handle_mb_data(devinfo);
 		brcmf_pcie_rx_process(devinfo);
 		brcmf_pcie_kick_poll(devinfo);
-		return 0;
+
+		if (!brcmf_pcie_is_4389_family(devinfo) ||
+		    brcmf_pcie_fw_answers(bus)) {
+			dev_info(dev, "firmware kept through the sleep, resumed in %lld ms\n",
+				 ktime_ms_delta(ktime_get(), start));
+			return 0;
+		}
+
+		brcmf_err(bus, "firmware kept its state but does not answer after resume\n");
+		brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
+		brcmf_pcie_fwcon_timer(devinfo, false);
 	}
 
 cleanup:
@@ -3655,7 +3749,7 @@ cleanup:
 	pdev = devinfo->pdev;
 	brcmf_pcie_remove(pdev);
 
-	dev_dbg(dev, "device lost its state in sleep, probing again\n");
+	dev_info(dev, "device lost its state in sleep, probing again\n");
 	err = brcmf_pcie_probe(pdev, NULL);
 	if (err)
 		__brcmf_err(NULL, __func__, "probe after resume failed, err=%d\n", err);
