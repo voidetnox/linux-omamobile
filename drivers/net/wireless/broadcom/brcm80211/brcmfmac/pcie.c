@@ -292,6 +292,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 
 #define BRCMF_HOSTCAP_H2D_ENABLE_HOSTRDY	0x00000400
 #define BRCMF_HOSTCAP_DS_NO_OOB_DW		0x00001000
+#define BRCMF_HOSTCAP_EXTENDED_TRAP_DATA	0x00020000
 #define BRCMF_HOSTCAP_UR_FW_NO_TRAP		0x00800000
 
 #define BRCMF_RING_H2D_RING_COUNT_OFFSET	0
@@ -1983,8 +1984,8 @@ brcmf_pcie_release_scratchbuffers(struct brcmf_pciedev_info *devinfo)
  * Tell the firmware what the host does, as Broadcom's driver does for shared
  * area revision 6 and later (bcmdhd dhd_msgbuf.c dhd_set_host_cap()): the
  * IPC revision in use, that a host-ready doorbell will come, that there is
- * no device-wake (no deep sleep), and not to trap on an unsupported
- * request.
+ * no device-wake (no deep sleep), not to trap on an unsupported request,
+ * and that a trap may leave extended trap data in the device's RAM.
  */
 static void brcmf_pcie_set_host_cap(struct brcmf_pciedev_info *devinfo)
 {
@@ -1995,7 +1996,8 @@ static void brcmf_pcie_set_host_cap(struct brcmf_pciedev_info *devinfo)
 
 	if (devinfo->shared.flags & BRCMF_PCIE_SHARED_HOSTRDY_DB1)
 		cap |= BRCMF_HOSTCAP_H2D_ENABLE_HOSTRDY;
-	cap |= BRCMF_HOSTCAP_DS_NO_OOB_DW | BRCMF_HOSTCAP_UR_FW_NO_TRAP;
+	cap |= BRCMF_HOSTCAP_DS_NO_OOB_DW | BRCMF_HOSTCAP_UR_FW_NO_TRAP |
+	       BRCMF_HOSTCAP_EXTENDED_TRAP_DATA;
 
 	brcmf_pcie_write_tcm32(devinfo, devinfo->shared.tcm_base_address +
 			       BRCMF_SHARED_HOST_CAP_OFFSET, cap);
