@@ -3635,6 +3635,10 @@ static void brcmf_pcie_restore_windows(struct brcmf_pciedev_info *devinfo)
 			       devinfo->tcm_win);
 	spin_unlock_irqrestore(&devinfo->tcm_lock, flags);
 	brcmf_pcie_set_bar_coherent(devinfo);
+	/* PERST drops the host's power domain requests; without them the
+	 * firmware traps on an NCI power error once it touches the backplane.
+	 */
+	brcmf_pcie_srpwr_request(devinfo);
 }
 
 #define BRCMF_PCIE_SHARED_FLAGS_STABLE	(BRCMF_PCIE_SHARED_VERSION_MASK | \
