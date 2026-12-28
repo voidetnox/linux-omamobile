@@ -3541,6 +3541,24 @@ static bool brcmf_pcie_wait_d3_ack(struct brcmf_pciedev_info *devinfo)
 	return READ_ONCE(devinfo->mbdata_completed);
 }
 
+/* Only the BCM4390 is known to trap on what it wakes for with its link off. */
+static bool brcmf_pcie_quiets_fw(struct brcmf_pciedev_info *devinfo)
+{
+	return devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+}
+
+static void brcmf_pcie_unquiet_fw(struct brcmf_pciedev_info *devinfo,
+				  struct brcmf_bus *bus)
+{
+	struct brcmf_if *ifp = bus->drvr ? bus->drvr->iflist[0] : NULL;
+
+	if (!brcmf_pcie_quiets_fw(devinfo) || !ifp)
+		return;
+
+	brcmf_fweh_set_event_mask(ifp);
+	brcmf_quiet_for_sleep(ifp, false);
+}
+
 static int brcmf_pcie_pm_enter_D3(struct device *dev)
 {
 	struct brcmf_pciedev_info *devinfo;
@@ -3554,6 +3572,15 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	devinfo = bus->bus_priv.pcie->devinfo;
 
 	brcmf_pcie_fwcon_timer(devinfo, false);
+	/*
+	 * A BCM4390 whose link is taken down has nobody to hear an event or
+	 * a packet it wakes for: its firmware traps once the host is back.
+	 * Give it as little to report as possible.
+	 */
+	if (brcmf_pcie_quiets_fw(devinfo) && bus->drvr && bus->drvr->iflist[0]) {
+		brcmf_quiet_for_sleep(bus->drvr->iflist[0], true);
+		brcmf_fweh_quiet_events(bus->drvr->iflist[0]);
+	}
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
 
 	/*
@@ -3572,6 +3599,7 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 		/* Nothing reached the device: just carry on. */
 		brcmf_err(bus, "Failed to send D3 inform: %d\n", err);
 		brcmf_bus_change_state(bus, BRCMF_BUS_UP);
+		brcmf_pcie_unquiet_fw(devinfo, bus);
 		brcmf_pcie_fwcon_timer(devinfo, true);
 		return err;
 	}
@@ -3739,6 +3767,7 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 
 		if (!brcmf_pcie_is_4389_family(devinfo) ||
 		    brcmf_pcie_fw_answers(bus)) {
+			brcmf_pcie_unquiet_fw(devinfo, bus);
 			dev_info(dev, "firmware kept through the sleep, resumed in %lld ms\n",
 				 ktime_ms_delta(ktime_get(), start));
 			return 0;

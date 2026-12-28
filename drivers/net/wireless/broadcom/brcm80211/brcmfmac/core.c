@@ -206,6 +206,44 @@ static void _brcmf_set_multicast_list(struct work_struct *work)
 	brcmf_configure_arp_nd_offload(ifp, !cmd_value);
 }
 
+#define BRCMF_SLEEP_BCN_LI_DTIM		10
+
+/**
+ * brcmf_quiet_for_sleep() - give the firmware little to report or wake for.
+ *
+ * @ifp: primary interface object.
+ * @quiet: going to sleep (true) or back from it (false).
+ *
+ * For a bus that goes away in sleep, so nothing hears the firmware: stop
+ * multicast reception, answer ARP and ND in the firmware and wake for every
+ * 10th DTIM beacon, as Broadcom's driver does with the screen off
+ * (dhd_set_suspend()). Resume puts the multicast and offload settings back
+ * from the net_device state and the beacon interval as it was. Iovars an
+ * older firmware lacks are skipped.
+ */
+void brcmf_quiet_for_sleep(struct brcmf_if *ifp, bool quiet)
+{
+	u32 val;
+
+	if (!quiet) {
+		if (ifp->bcn_li_dtim_saved)
+			brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim",
+						ifp->bcn_li_dtim);
+		ifp->bcn_li_dtim_saved = false;
+		_brcmf_set_multicast_list(&ifp->multicast_work);
+		return;
+	}
+
+	brcmf_fil_iovar_int_set(ifp, "allmulti", 0);
+	brcmf_configure_arp_nd_offload(ifp, true);
+	if (!brcmf_fil_iovar_int_get(ifp, "bcn_li_dtim", &val)) {
+		ifp->bcn_li_dtim = val;
+		ifp->bcn_li_dtim_saved = true;
+		brcmf_fil_iovar_int_set(ifp, "bcn_li_dtim",
+					BRCMF_SLEEP_BCN_LI_DTIM);
+	}
+}
+
 #if IS_ENABLED(CONFIG_IPV6)
 static void _brcmf_update_ndtable(struct work_struct *work)
 {

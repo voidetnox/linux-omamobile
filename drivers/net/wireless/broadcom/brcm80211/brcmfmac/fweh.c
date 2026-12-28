@@ -478,7 +478,7 @@ int brcmf_fweh_get_event_mask(struct brcmf_if *ifp)
 	return err;
 }
 
-int brcmf_fweh_set_event_mask(struct brcmf_if *ifp)
+static int brcmf_fweh_send_event_mask(struct brcmf_if *ifp, const u8 *mask)
 {
 	struct brcmf_fweh_info *fweh = ifp->drvr->fweh;
 	struct brcmf_fweh_eventmsgs_ext *msg;
@@ -486,8 +486,7 @@ int brcmf_fweh_set_event_mask(struct brcmf_if *ifp)
 	int err;
 
 	if (!fweh->event_msgs_ext)
-		return brcmf_fil_iovar_data_set(ifp, "event_msgs",
-						fweh->event_mask,
+		return brcmf_fil_iovar_data_set(ifp, "event_msgs", mask,
 						fweh->event_mask_len);
 
 	msglen = sizeof(*msg) + fweh->event_mask_len;
@@ -497,10 +496,50 @@ int brcmf_fweh_set_event_mask(struct brcmf_if *ifp)
 	msg->ver = BRCMF_EVENTMSGS_EXT_VER;
 	msg->command = BRCMF_EVENTMSGS_EXT_SET_MASK;
 	msg->len = fweh->event_mask_len;
-	memcpy(msg->mask, fweh->event_mask, fweh->event_mask_len);
+	memcpy(msg->mask, mask, fweh->event_mask_len);
 
 	err = brcmf_fil_iovar_data_set(ifp, "event_msgs_ext", msg, msglen);
 	kfree(msg);
+
+	return err;
+}
+
+int brcmf_fweh_set_event_mask(struct brcmf_if *ifp)
+{
+	return brcmf_fweh_send_event_mask(ifp, ifp->drvr->fweh->event_mask);
+}
+
+/**
+ * brcmf_fweh_quiet_events() - leave only the events that matter with the bus off.
+ *
+ * @ifp: primary interface object.
+ *
+ * Only link and disconnect events (and interface events) stay enabled. The
+ * mask the driver registered is left alone, so brcmf_fweh_set_event_mask()
+ * puts it back.
+ */
+int brcmf_fweh_quiet_events(struct brcmf_if *ifp)
+{
+	static const enum brcmf_fweh_event_code keep[] = {
+		BRCMF_E_IF, BRCMF_E_LINK, BRCMF_E_DEAUTH, BRCMF_E_DEAUTH_IND,
+		BRCMF_E_DISASSOC, BRCMF_E_DISASSOC_IND,
+	};
+	struct brcmf_fweh_info *fweh = ifp->drvr->fweh;
+	u32 fw_code;
+	u8 *mask;
+	int i, err;
+
+	mask = kzalloc(fweh->event_mask_len, GFP_KERNEL);
+	if (!mask)
+		return -ENOMEM;
+
+	for (i = 0; i < ARRAY_SIZE(keep); i++) {
+		brcmf_fweh_map_event_code(fweh, keep[i], &fw_code);
+		if (fw_code / 8 < fweh->event_mask_len)
+			setbit(mask, fw_code);
+	}
+	err = brcmf_fweh_send_event_mask(ifp, mask);
+	kfree(mask);
 
 	return err;
 }

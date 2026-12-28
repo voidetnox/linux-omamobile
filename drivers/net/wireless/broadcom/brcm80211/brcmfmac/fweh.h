@@ -361,6 +361,7 @@ void brcmf_fweh_unregister(struct brcmf_pub *drvr,
 int brcmf_fweh_activate_events(struct brcmf_if *ifp);
 int brcmf_fweh_get_event_mask(struct brcmf_if *ifp);
 int brcmf_fweh_set_event_mask(struct brcmf_if *ifp);
+int brcmf_fweh_quiet_events(struct brcmf_if *ifp);
 void brcmf_fweh_process_event(struct brcmf_pub *drvr,
 			      struct brcmf_event *event_packet,
 			      u32 packet_len, gfp_t gfp);
