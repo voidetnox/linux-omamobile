@@ -424,6 +424,13 @@ struct brcmf_pciedev_info {
 	const char *d3_ack_via;
 	bool irq_allocated;
 	bool wowl_enabled;
+	/* Out-of-band host-wake line, which wakes the host with the link off. */
+	int oob_irq;
+	bool oob_irq_requested;
+	bool oob_irq_armed;
+	bool oob_irq_wake;
+	struct wakeup_source *oob_ws;
+	spinlock_t oob_lock;		/* oob_irq_armed against the handler */
 	u8 dma_idx_sz;
 	void *idxbuf;
 	u32 idxbuf_sz;
@@ -2120,6 +2127,14 @@ static void brcmf_pcie_wowl_config(struct device *dev, bool enabled)
 }
 
 
+static bool brcmf_pcie_host_wake(struct device *dev)
+{
+	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
+	struct brcmf_pciedev_info *devinfo = bus_if->bus_priv.pcie->devinfo;
+
+	return devinfo->oob_irq_requested;
+}
+
 static size_t brcmf_pcie_get_ramsize(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
@@ -2220,6 +2235,7 @@ static const struct brcmf_bus_ops brcmf_pcie_bus_ops = {
 	.txctl = brcmf_pcie_tx_ctlpkt,
 	.rxctl = brcmf_pcie_rx_ctlpkt,
 	.wowl_config = brcmf_pcie_wowl_config,
+	.host_wake = brcmf_pcie_host_wake,
 	.get_ramsize = brcmf_pcie_get_ramsize,
 	.get_memdump = brcmf_pcie_get_memdump,
 	.get_blob = brcmf_pcie_get_blob,
@@ -3313,6 +3329,100 @@ static void brcmf_pcie_tcm_win_setup(struct brcmf_pciedev_info *devinfo)
 		  devinfo->ci->rambase, end, devinfo->tcm_size / 1024);
 }
 
+static irqreturn_t brcmf_pcie_oob_isr(int irq, void *arg)
+{
+	struct brcmf_pciedev_info *devinfo = arg;
+	unsigned long flags;
+	bool armed;
+
+	/* A level interrupt would fire again until the line is serviced. */
+	spin_lock_irqsave(&devinfo->oob_lock, flags);
+	armed = devinfo->oob_irq_armed;
+	if (armed) {
+		devinfo->oob_irq_armed = false;
+		disable_irq_nosync(irq);
+	}
+	spin_unlock_irqrestore(&devinfo->oob_lock, flags);
+
+	if (armed)
+		pm_wakeup_ws_event(devinfo->oob_ws, 0, false);
+
+	return IRQ_HANDLED;
+}
+
+static void brcmf_pcie_oob_irq_setup(struct brcmf_pciedev_info *devinfo)
+{
+	struct device *dev = &devinfo->pdev->dev;
+	int irq = devinfo->settings->bus.pcie.oob_irq_nr;
+	int err;
+
+	if (!irq)
+		return;
+
+	spin_lock_init(&devinfo->oob_lock);
+	devinfo->oob_ws = wakeup_source_register(dev, "brcmf_host_wake");
+	if (!devinfo->oob_ws)
+		return;
+	err = request_irq(irq, brcmf_pcie_oob_isr,
+			  IRQF_NO_AUTOEN | IRQF_TRIGGER_RISING,
+			  "brcmf_pcie_host_wake", devinfo);
+	if (err) {
+		dev_warn(dev, "host-wake interrupt %d unusable: %d\n", irq, err);
+		wakeup_source_unregister(devinfo->oob_ws);
+		return;
+	}
+	devinfo->oob_irq = irq;
+	devinfo->oob_irq_requested = true;
+}
+
+/* Let the host-wake line wake the system. */
+static void brcmf_pcie_oob_irq_arm(struct brcmf_pciedev_info *devinfo)
+{
+	if (!devinfo->oob_irq_requested)
+		return;
+
+	if (enable_irq_wake(devinfo->oob_irq))
+		return;
+
+	devinfo->oob_irq_wake = true;
+	devinfo->oob_irq_armed = true;
+	enable_irq(devinfo->oob_irq);
+}
+
+static void brcmf_pcie_oob_irq_disarm(struct brcmf_pciedev_info *devinfo)
+{
+	unsigned long flags;
+	bool armed;
+
+	if (!devinfo->oob_irq_requested)
+		return;
+
+	spin_lock_irqsave(&devinfo->oob_lock, flags);
+	armed = devinfo->oob_irq_armed;
+	devinfo->oob_irq_armed = false;
+	spin_unlock_irqrestore(&devinfo->oob_lock, flags);
+
+	/* Else the handler already disabled it. */
+	if (armed)
+		disable_irq(devinfo->oob_irq);
+	if (devinfo->oob_irq_wake) {
+		disable_irq_wake(devinfo->oob_irq);
+		devinfo->oob_irq_wake = false;
+	}
+}
+
+static void brcmf_pcie_oob_irq_free(struct brcmf_pciedev_info *devinfo)
+{
+	if (!devinfo->oob_irq_requested)
+		return;
+
+	brcmf_pcie_oob_irq_disarm(devinfo);
+	free_irq(devinfo->oob_irq, devinfo);
+	devinfo->oob_irq_requested = false;
+	devinfo->oob_irq_armed = false;
+	wakeup_source_unregister(devinfo->oob_ws);
+}
+
 static int
 brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -3378,6 +3488,8 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = PTR_ERR_OR_ZERO(devinfo->settings);
 	if (ret < 0)
 		goto fail;
+
+	brcmf_pcie_oob_irq_setup(devinfo);
 
 	bus = kzalloc_obj(*bus);
 	if (!bus) {
@@ -3453,6 +3565,7 @@ fail_bus:
 	kfree(bus);
 fail:
 	brcmf_err(NULL, "failed %x:%x\n", pdev->vendor, pdev->device);
+	brcmf_pcie_oob_irq_free(devinfo);
 	brcmf_pcie_release_resource(devinfo);
 	if (devinfo->ci)
 		brcmf_chip_detach(devinfo->ci);
@@ -3498,6 +3611,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	kfree(bus->msgbuf);
 	kfree(bus);
 
+	brcmf_pcie_oob_irq_free(devinfo);
 	brcmf_pcie_db7_trap(devinfo);
 	brcmf_pcie_release_irq(devinfo);
 	brcmf_pcie_release_scratchbuffers(devinfo);
@@ -3642,6 +3756,8 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 			       brcmf_pcie_read_reg32(devinfo,
 						     devinfo->reginfo->mailboxint));
 
+	brcmf_pcie_oob_irq_arm(devinfo);
+
 	return 0;
 }
 
@@ -3735,6 +3851,7 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	devinfo = bus->bus_priv.pcie->devinfo;
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
+	brcmf_pcie_oob_irq_disarm(devinfo);
 	if (brcmf_pcie_is_4389_family(devinfo))
 		device_wakeup_enable(dev);
 

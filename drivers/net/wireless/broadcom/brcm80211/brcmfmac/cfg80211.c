@@ -4422,6 +4422,9 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 
 	if (wowl == NULL) {
 		brcmf_bus_wowl_config(cfg->pub->bus_if, false);
+		/* A host-wake line hears the AP: stay associated, as Android does. */
+		if (brcmf_bus_host_wake(cfg->pub->bus_if))
+			goto exit;
 		list_for_each_entry(vif, &cfg->vif_list, list) {
 			if (!test_bit(BRCMF_VIF_STATUS_READY, &vif->sme_state))
 				continue;

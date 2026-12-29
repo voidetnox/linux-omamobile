@@ -83,6 +83,8 @@ struct brcmf_bus_dcmd {
  * @rxctl: receive a control response message from dongle.
  * @gettxq: obtain a reference of bus transmit queue (optional).
  * @wowl_config: specify if dongle is configured for wowl when going to suspend
+ * @host_wake: the bus has a wake line that can wake the host from sleep, so
+ *	the association may be kept through it
  * @get_ramsize: obtain size of device memory.
  * @get_memdump: obtain device memory dump in provided buffer.
  * @get_blob: obtain a firmware blob.
@@ -103,6 +105,7 @@ struct brcmf_bus_ops {
 	int (*rxctl)(struct device *dev, unsigned char *msg, uint len);
 	struct pktq * (*gettxq)(struct device *dev);
 	void (*wowl_config)(struct device *dev, bool enabled);
+	bool (*host_wake)(struct device *dev);
 	size_t (*get_ramsize)(struct device *dev);
 	int (*get_memdump)(struct device *dev, void *data, size_t len);
 	int (*get_blob)(struct device *dev, const struct firmware **fw,
@@ -244,6 +247,11 @@ void brcmf_bus_wowl_config(struct brcmf_bus *bus, bool enabled)
 {
 	if (bus->ops->wowl_config)
 		bus->ops->wowl_config(bus->dev, enabled);
+}
+
+static inline bool brcmf_bus_host_wake(struct brcmf_bus *bus)
+{
+	return bus->ops->host_wake && bus->ops->host_wake(bus->dev);
 }
 
 static inline size_t brcmf_bus_get_ramsize(struct brcmf_bus *bus)
