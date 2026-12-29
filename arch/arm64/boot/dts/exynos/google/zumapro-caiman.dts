@@ -337,6 +337,22 @@
 	};
 };
 
+/* Enabled by the overlays that use gpa5 (Wi-Fi, Bluetooth, modem). */
+&pinctrl_far_alive {
+	/*
+	 * Google's zuma-caimito-wlan.dtsi cfg_hostwake: EINT, pull-down,
+	 * pull-down in power-down.
+	 */
+	caiman_wlan_host_wake_pins: wlan-host-wake-pins {
+		samsung,pins = "gpa5-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <0>;
+	};
+};
+
 &pinctrl_hsi2 {
 	status = "okay";
 
@@ -356,6 +372,19 @@
 	#interrupt-cells = <2>;
 	interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>,
 		     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&gpa5 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>;
 };
 
 &gpa6 {
@@ -504,6 +533,9 @@
 			reg = <0x10000 0x0 0x0 0x0 0x0>;
 			brcm,board-type = "google,zumapro-caiman";
 			memory-region = <&wifi_dma_pool>;
+			host-wake-gpios = <&gpa5 3 GPIO_ACTIVE_HIGH>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&caiman_wlan_host_wake_pins>;
 			status = "disabled";
 		};
 	};
