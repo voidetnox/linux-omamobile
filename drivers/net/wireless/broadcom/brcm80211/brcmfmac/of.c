@@ -5,6 +5,7 @@
 #include <linux/init.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/gpio/consumer.h>
 #include <linux/of_net.h>
 #include <linux/clk.h>
 #include <linux/etherdevice.h>
@@ -143,6 +144,24 @@ int brcmf_of_probe(struct device *dev, enum brcmf_bus_type bus_type,
 		return PTR_ERR(clk);
 
 	brcmf_dbg(INFO, "%s LPO clock\n", clk ? "enable" : "no");
+
+	/*
+	 * A GPIO, not an interrupt: an "interrupts" property on a PCI device
+	 * node is taken by the PCI core as its INTx.
+	 */
+	if (bus_type == BRCMF_BUSTYPE_PCIE) {
+		struct gpio_desc *wake;
+
+		/* ASIS: input would take the pin out of its EINT function. */
+		wake = devm_gpiod_get_optional(dev, "host-wake", GPIOD_ASIS);
+		if (IS_ERR(wake))
+			return PTR_ERR(wake);
+		if (wake) {
+			irq = gpiod_to_irq(wake);
+			if (irq > 0)
+				settings->bus.pcie.oob_irq_nr = irq;
+		}
+	}
 
 	if (!np || !of_device_is_compatible(np, "brcm,bcm4329-fmac"))
 		return 0;
