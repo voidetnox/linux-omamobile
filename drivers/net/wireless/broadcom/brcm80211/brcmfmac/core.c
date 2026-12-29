@@ -244,6 +244,87 @@ void brcmf_quiet_for_sleep(struct brcmf_if *ifp, bool quiet)
 	}
 }
 
+#define BRCMF_WOWL_PKTFILTER_ID		100
+
+/**
+ * brcmf_wowl_pktfilter() - let only unicast frames wake the host.
+ *
+ * @ifp: primary interface object.
+ * @on: going to sleep with WoWLAN (true) or back from it (false).
+ *
+ * Without firmware wowl the host-wake line is raised for whatever the
+ * firmware passes up, and multicast chatter on the network ends the sleep
+ * at once. As Broadcom's driver does with the screen off, install a
+ * pattern filter that matches frames whose destination address has the
+ * group bit clear, keep only matches (pkt_filter_mode 1) and filter IPv6
+ * router advertisements. An iovar the firmware refuses is logged once.
+ */
+void brcmf_wowl_pktfilter(struct brcmf_if *ifp, bool on)
+{
+	struct brcmf_pkt_filter_enable_le en;
+	struct brcmf_pkt_filter_le *pf;
+	size_t len;
+	u8 *data;
+	int err;
+
+	if (!on) {
+		if (!ifp->wowl_pktfilter)
+			return;
+		ifp->wowl_pktfilter = false;
+		en.id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
+		en.enable = cpu_to_le32(0);
+		brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en,
+					 sizeof(en));
+		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
+					BRCMF_WOWL_PKTFILTER_ID);
+		brcmf_fil_iovar_int_set(ifp, "nd_ra_filter_enable", 0);
+		return;
+	}
+
+	if (ifp->wowl_pktfilter || ifp->wowl_pktfilter_unsupported)
+		return;
+
+	/* Header, offset and size, then a one-byte mask and pattern. */
+	len = offsetof(struct brcmf_pkt_filter_le, u.pattern.mask_and_pattern) + 2;
+	pf = kzalloc(len, GFP_KERNEL);
+	if (!pf)
+		return;
+	pf->id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
+	pf->type = cpu_to_le32(0);		/* WL_PKT_FILTER_TYPE_PATTERN_MATCH */
+	pf->negate_match = cpu_to_le32(0);
+	pf->u.pattern.offset = cpu_to_le32(0);
+	pf->u.pattern.size_bytes = cpu_to_le32(1);
+	data = (u8 *)pf + offsetof(struct brcmf_pkt_filter_le,
+				   u.pattern.mask_and_pattern);
+	data[0] = 0x01;		/* mask: group bit */
+	data[1] = 0x00;		/* pattern: clear */
+	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", pf, len);
+	kfree(pf);
+	if (err)
+		goto unsupported;
+
+	en.id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
+	en.enable = cpu_to_le32(1);
+	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en, sizeof(en));
+	if (!err)
+		err = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	if (err) {
+		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
+					BRCMF_WOWL_PKTFILTER_ID);
+		goto unsupported;
+	}
+	ifp->wowl_pktfilter = true;
+
+	err = brcmf_fil_iovar_int_set(ifp, "nd_ra_filter_enable", 1);
+	if (err)
+		brcmf_dbg(TRACE, "nd_ra_filter_enable failed: %d\n", err);
+	return;
+
+unsupported:
+	ifp->wowl_pktfilter_unsupported = true;
+	bphy_err(ifp->drvr, "firmware refused the wake packet filter: %d\n", err);
+}
+
 #if IS_ENABLED(CONFIG_IPV6)
 static void _brcmf_update_ndtable(struct work_struct *work)
 {

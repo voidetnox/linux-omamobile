@@ -3669,6 +3669,7 @@ static void brcmf_pcie_unquiet_fw(struct brcmf_pciedev_info *devinfo,
 	if (!brcmf_pcie_quiets_fw(devinfo) || !ifp)
 		return;
 
+	brcmf_wowl_pktfilter(ifp, false);
 	brcmf_fweh_set_event_mask(ifp);
 	brcmf_quiet_for_sleep(ifp, false);
 }
@@ -3693,6 +3694,8 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	 */
 	if (brcmf_pcie_quiets_fw(devinfo) && bus->drvr && bus->drvr->iflist[0]) {
 		brcmf_quiet_for_sleep(bus->drvr->iflist[0], true);
+		if (bus->drvr->wiphy && bus->drvr->wiphy->wowlan_config)
+			brcmf_wowl_pktfilter(bus->drvr->iflist[0], true);
 		brcmf_fweh_quiet_events(bus->drvr->iflist[0]);
 	}
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);

@@ -204,6 +204,8 @@ struct brcmf_if {
 	bool fwil_fwerr;
 	u32 bcn_li_dtim;
 	bool bcn_li_dtim_saved;
+	bool wowl_pktfilter;
+	bool wowl_pktfilter_unsupported;
 };
 
 int brcmf_netdev_wait_pend8021x(struct brcmf_if *ifp);
@@ -213,6 +215,7 @@ char *brcmf_ifname(struct brcmf_if *ifp);
 struct brcmf_if *brcmf_get_ifp(struct brcmf_pub *drvr, int ifidx);
 void brcmf_configure_arp_nd_offload(struct brcmf_if *ifp, bool enable);
 void brcmf_quiet_for_sleep(struct brcmf_if *ifp, bool quiet);
+void brcmf_wowl_pktfilter(struct brcmf_if *ifp, bool on);
 int brcmf_net_attach(struct brcmf_if *ifp, bool locked);
 struct brcmf_if *brcmf_add_if(struct brcmf_pub *drvr, s32 bsscfgidx, s32 ifidx,
 			      bool is_p2pdev, const char *name, u8 *mac_addr);
