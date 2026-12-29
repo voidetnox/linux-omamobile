@@ -4420,11 +4420,12 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 	if (test_bit(BRCMF_SCAN_STATUS_BUSY, &cfg->scan_status))
 		brcmf_abort_scanning(cfg);
 
-	if (wowl == NULL) {
+	if (wowl && !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL)) {
+		/* No wowl in the firmware: the host-wake line hears the AP
+		 * and the bus has already quieted the chip. Stay associated.
+		 */
+	} else if (!wowl) {
 		brcmf_bus_wowl_config(cfg->pub->bus_if, false);
-		/* A host-wake line hears the AP: stay associated, as Android does. */
-		if (brcmf_bus_host_wake(cfg->pub->bus_if))
-			goto exit;
 		list_for_each_entry(vif, &cfg->vif_list, list) {
 			if (!test_bit(BRCMF_VIF_STATUS_READY, &vif->sme_state))
 				continue;
@@ -7751,6 +7752,13 @@ static const struct wiphy_wowlan_support brcmf_wowlan_support = {
 	.pattern_min_len = 1,
 	.max_pkt_offset = 1500,
 };
+
+/* No wowl in the firmware, but the bus has a host-wake line: the chip stays
+ * associated and wakes the host on any traffic it passes up.
+ */
+static const struct wiphy_wowlan_support brcmf_wowlan_host_wake_support = {
+	.flags = WIPHY_WOWLAN_ANY,
+};
 #endif
 
 static void brcmf_wiphy_wowl_params(struct wiphy *wiphy, struct brcmf_if *ifp)
@@ -7871,6 +7879,10 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_WOWL))
 		brcmf_wiphy_wowl_params(wiphy, ifp);
+#ifdef CONFIG_PM
+	else if (brcmf_bus_host_wake(drvr->bus_if))
+		wiphy->wowlan = &brcmf_wowlan_host_wake_support;
+#endif
 	err = brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_BANDLIST, &bandlist,
 				     sizeof(bandlist));
 	if (err) {
@@ -8450,7 +8462,8 @@ static void brcmf_free_wiphy(struct wiphy *wiphy)
 		kfree(wiphy->bands[NL80211_BAND_5GHZ]);
 	}
 #if IS_ENABLED(CONFIG_PM)
-	if (wiphy->wowlan != &brcmf_wowlan_support)
+	if (wiphy->wowlan != &brcmf_wowlan_support &&
+	    wiphy->wowlan != &brcmf_wowlan_host_wake_support)
 		kfree(wiphy->wowlan);
 #endif
 }
