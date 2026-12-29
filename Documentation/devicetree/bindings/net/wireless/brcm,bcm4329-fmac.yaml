@@ -88,6 +88,13 @@ properties:
     minimum: 0
     maximum: 32
 
+  host-wake-gpios:
+    maxItems: 1
+    description: A GPIO line connected to the HOST_WAKE line of the chip,
+      for a PCI device whose node must not carry the interrupt itself (the
+      PCI core would take it as the device's INTx). The driver uses its
+      interrupt as the out-of-band wake source, rising edge.
+
   reset-gpios:
     maxItems: 1
     description: A GPIO line connected to the WL_RST line, if present
