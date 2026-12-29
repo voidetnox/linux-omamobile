@@ -3756,7 +3756,12 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 			       brcmf_pcie_read_reg32(devinfo,
 						     devinfo->reginfo->mailboxint));
 
-	brcmf_pcie_oob_irq_arm(devinfo);
+	/*
+	 * Without a wowlan request the link goes down and nothing may wake
+	 * the host: the line is left masked, as disarm on resume expects.
+	 */
+	if (bus->drvr && bus->drvr->wiphy && bus->drvr->wiphy->wowlan_config)
+		brcmf_pcie_oob_irq_arm(devinfo);
 
 	return 0;
 }
