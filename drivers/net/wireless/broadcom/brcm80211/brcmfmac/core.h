@@ -204,7 +204,8 @@ struct brcmf_if {
 	bool fwil_fwerr;
 	u32 bcn_li_dtim;
 	bool bcn_li_dtim_saved;
-	bool wowl_pktfilter;
+	u8 wowl_pktfilters;
+	bool wowl_pktfilter_l2only;
 	bool wowl_pktfilter_unsupported;
 };
 

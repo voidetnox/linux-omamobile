@@ -245,21 +245,25 @@ void brcmf_quiet_for_sleep(struct brcmf_if *ifp, bool quiet)
 }
 
 #define BRCMF_WOWL_PKTFILTER_ID		100
+#define BRCMF_WOWL_PKTFILTER_V4_MAX	4
+#define BRCMF_WOWL_PKTFILTER_MAX_LEN	30
+#define BRCMF_WOWL_PKTFILTER_ETH_TYPE	12
+#define BRCMF_WOWL_PKTFILTER_IP4_DST	30
+#define BRCMF_WOWL_PKTFILTER_IP6_DST	38
+#define BRCMF_WOWL_PKTFILTER_ARP_TPA	38
 
-/**
- * brcmf_wowl_pktfilter() - let only unicast frames wake the host.
- *
- * @ifp: primary interface object.
- * @on: going to sleep with WoWLAN (true) or back from it (false).
- *
- * Without firmware wowl the host-wake line is raised for whatever the
- * firmware passes up, and multicast chatter on the network ends the sleep
- * at once. As Broadcom's driver does with the screen off, install a
- * pattern filter that matches frames whose destination address has the
- * group bit clear, keep only matches (pkt_filter_mode 1) and filter IPv6
- * router advertisements. An iovar the firmware refuses is logged once.
- */
-void brcmf_wowl_pktfilter(struct brcmf_if *ifp, bool on)
+/* IPv6 destination prefixes of unicast addresses: 2000::/3, fc00::/7, fe80::/10 */
+static const struct {
+	u8 mask[2];
+	u8 pattern[2];
+} brcmf_wowl_v6_unicast[] = {
+	{ { 0xe0, 0x00 }, { 0x20, 0x00 } },
+	{ { 0xfe, 0x00 }, { 0xfc, 0x00 } },
+	{ { 0xff, 0xc0 }, { 0xfe, 0x80 } },
+};
+
+static int brcmf_wowl_pktfilter_add(struct brcmf_if *ifp, u32 id, u32 offset,
+				    u32 size, const u8 *mask, const u8 *pattern)
 {
 	struct brcmf_pkt_filter_enable_le en;
 	struct brcmf_pkt_filter_le *pf;
@@ -267,53 +271,196 @@ void brcmf_wowl_pktfilter(struct brcmf_if *ifp, bool on)
 	u8 *data;
 	int err;
 
-	if (!on) {
-		if (!ifp->wowl_pktfilter)
-			return;
-		ifp->wowl_pktfilter = false;
-		en.id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
+	len = offsetof(struct brcmf_pkt_filter_le, u.pattern.mask_and_pattern) +
+	      2 * size;
+	pf = kzalloc(len, GFP_KERNEL);
+	if (!pf)
+		return -ENOMEM;
+	pf->id = cpu_to_le32(id);
+	pf->type = cpu_to_le32(0);		/* WL_PKT_FILTER_TYPE_PATTERN_MATCH */
+	pf->negate_match = cpu_to_le32(0);
+	pf->u.pattern.offset = cpu_to_le32(offset);
+	pf->u.pattern.size_bytes = cpu_to_le32(size);
+	data = (u8 *)pf + offsetof(struct brcmf_pkt_filter_le,
+				   u.pattern.mask_and_pattern);
+	memcpy(data, mask, size);
+	memcpy(data + size, pattern, size);
+	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", pf, len);
+	kfree(pf);
+	if (err)
+		return err;
+
+	en.id = cpu_to_le32(id);
+	en.enable = cpu_to_le32(1);
+	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en, sizeof(en));
+	if (err)
+		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete", id);
+	return err;
+}
+
+static void brcmf_wowl_pktfilter_del(struct brcmf_if *ifp)
+{
+	struct brcmf_pkt_filter_enable_le en;
+	u32 id;
+
+	while (ifp->wowl_pktfilters) {
+		id = BRCMF_WOWL_PKTFILTER_ID + --ifp->wowl_pktfilters;
+		en.id = cpu_to_le32(id);
 		en.enable = cpu_to_le32(0);
 		brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en,
 					 sizeof(en));
-		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
-					BRCMF_WOWL_PKTFILTER_ID);
+		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete", id);
+	}
+}
+
+/* Frames and ARP requests for one of our IPv4 addresses, or to any unicast IPv6 address. */
+static int brcmf_wowl_pktfilter_l3(struct brcmf_if *ifp)
+{
+	u8 mask[BRCMF_WOWL_PKTFILTER_MAX_LEN];
+	u8 pattern[BRCMF_WOWL_PKTFILTER_MAX_LEN];
+	__be32 addrs[BRCMF_WOWL_PKTFILTER_V4_MAX];
+	const struct in_ifaddr *ifa;
+	struct in_device *in_dev;
+	int n = 0, i, err;
+	u32 size;
+
+	rcu_read_lock();
+	in_dev = __in_dev_get_rcu(ifp->ndev);
+	if (in_dev) {
+		in_dev_for_each_ifa_rcu(ifa, in_dev) {
+			if (n == ARRAY_SIZE(addrs))
+				break;
+			addrs[n++] = ifa->ifa_local;
+		}
+	}
+	rcu_read_unlock();
+
+	/* From the ethertype to the end of the field matched, the rest is don't-care */
+	size = BRCMF_WOWL_PKTFILTER_IP4_DST + 4 - BRCMF_WOWL_PKTFILTER_ETH_TYPE;
+	for (i = 0; i < n; i++) {
+		memset(mask, 0, sizeof(mask));
+		memset(pattern, 0, sizeof(pattern));
+		mask[0] = 0xff;
+		mask[1] = 0xff;
+		pattern[0] = ETH_P_IP >> 8;
+		pattern[1] = ETH_P_IP & 0xff;
+		memset(mask + size - 4, 0xff, 4);
+		memcpy(pattern + size - 4, &addrs[i], 4);
+		err = brcmf_wowl_pktfilter_add(ifp,
+					       BRCMF_WOWL_PKTFILTER_ID +
+					       ifp->wowl_pktfilters,
+					       BRCMF_WOWL_PKTFILTER_ETH_TYPE,
+					       size, mask, pattern);
+		if (err)
+			return err;
+		ifp->wowl_pktfilters++;
+	}
+
+	/* The firmware's ARP offload does not answer here, so a request for us wakes the host */
+	size = BRCMF_WOWL_PKTFILTER_ARP_TPA + 4 - BRCMF_WOWL_PKTFILTER_ETH_TYPE;
+	for (i = 0; i < n; i++) {
+		memset(mask, 0, sizeof(mask));
+		memset(pattern, 0, sizeof(pattern));
+		mask[0] = 0xff;
+		mask[1] = 0xff;
+		pattern[0] = ETH_P_ARP >> 8;
+		pattern[1] = ETH_P_ARP & 0xff;
+		memset(mask + size - 4, 0xff, 4);
+		memcpy(pattern + size - 4, &addrs[i], 4);
+		err = brcmf_wowl_pktfilter_add(ifp,
+					       BRCMF_WOWL_PKTFILTER_ID +
+					       ifp->wowl_pktfilters,
+					       BRCMF_WOWL_PKTFILTER_ETH_TYPE,
+					       size, mask, pattern);
+		if (err)
+			return err;
+		ifp->wowl_pktfilters++;
+	}
+
+	size = BRCMF_WOWL_PKTFILTER_IP6_DST + 2 - BRCMF_WOWL_PKTFILTER_ETH_TYPE;
+	for (i = 0; i < ARRAY_SIZE(brcmf_wowl_v6_unicast); i++) {
+		memset(mask, 0, sizeof(mask));
+		memset(pattern, 0, sizeof(pattern));
+		mask[0] = 0xff;
+		mask[1] = 0xff;
+		pattern[0] = ETH_P_IPV6 >> 8;
+		pattern[1] = ETH_P_IPV6 & 0xff;
+		memcpy(mask + size - 2, brcmf_wowl_v6_unicast[i].mask, 2);
+		memcpy(pattern + size - 2, brcmf_wowl_v6_unicast[i].pattern, 2);
+		err = brcmf_wowl_pktfilter_add(ifp,
+					       BRCMF_WOWL_PKTFILTER_ID +
+					       ifp->wowl_pktfilters,
+					       BRCMF_WOWL_PKTFILTER_ETH_TYPE,
+					       size, mask, pattern);
+		if (err)
+			return err;
+		ifp->wowl_pktfilters++;
+	}
+	return 0;
+}
+
+/* Frames whose destination address has the group bit clear. */
+static int brcmf_wowl_pktfilter_l2(struct brcmf_if *ifp)
+{
+	static const u8 mask = 0x01, pattern;
+	int err;
+
+	err = brcmf_wowl_pktfilter_add(ifp, BRCMF_WOWL_PKTFILTER_ID, 0, 1,
+				       &mask, &pattern);
+	if (!err)
+		ifp->wowl_pktfilters++;
+	return err;
+}
+
+/**
+ * brcmf_wowl_pktfilter() - let only frames addressed to us wake the host.
+ *
+ * @ifp: primary interface object.
+ * @on: going to sleep with WoWLAN (true) or back from it (false).
+ *
+ * Without firmware wowl the host-wake line is raised for whatever the
+ * firmware passes up. Some access points turn multicast into unicast, so
+ * a group address in the IP header can arrive with our own MAC address and
+ * pass a plain L2 unicast filter. Install pattern filters on the IP
+ * destination instead: one of our IPv4 addresses or any unicast IPv6
+ * address. ARP and ND are left to their firmware offload. Keep only matches
+ * (pkt_filter_mode 1, any enabled filter forwards) and filter IPv6 router
+ * advertisements. Should the firmware refuse the patterns, fall back to the
+ * L2 unicast filter; an iovar refused again is logged once.
+ */
+void brcmf_wowl_pktfilter(struct brcmf_if *ifp, bool on)
+{
+	int err;
+
+	if (!on) {
+		if (!ifp->wowl_pktfilters)
+			return;
+		brcmf_wowl_pktfilter_del(ifp);
 		brcmf_fil_iovar_int_set(ifp, "nd_ra_filter_enable", 0);
 		return;
 	}
 
-	if (ifp->wowl_pktfilter || ifp->wowl_pktfilter_unsupported)
+	if (ifp->wowl_pktfilters || ifp->wowl_pktfilter_unsupported)
 		return;
 
-	/* Header, offset and size, then a one-byte mask and pattern. */
-	len = offsetof(struct brcmf_pkt_filter_le, u.pattern.mask_and_pattern) + 2;
-	pf = kzalloc(len, GFP_KERNEL);
-	if (!pf)
-		return;
-	pf->id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
-	pf->type = cpu_to_le32(0);		/* WL_PKT_FILTER_TYPE_PATTERN_MATCH */
-	pf->negate_match = cpu_to_le32(0);
-	pf->u.pattern.offset = cpu_to_le32(0);
-	pf->u.pattern.size_bytes = cpu_to_le32(1);
-	data = (u8 *)pf + offsetof(struct brcmf_pkt_filter_le,
-				   u.pattern.mask_and_pattern);
-	data[0] = 0x01;		/* mask: group bit */
-	data[1] = 0x00;		/* pattern: clear */
-	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_add", pf, len);
-	kfree(pf);
-	if (err)
-		goto unsupported;
-
-	en.id = cpu_to_le32(BRCMF_WOWL_PKTFILTER_ID);
-	en.enable = cpu_to_le32(1);
-	err = brcmf_fil_iovar_data_set(ifp, "pkt_filter_enable", &en, sizeof(en));
-	if (!err)
-		err = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	err = ifp->wowl_pktfilter_l2only ? -EOPNOTSUPP :
+					   brcmf_wowl_pktfilter_l3(ifp);
 	if (err) {
-		brcmf_fil_iovar_int_set(ifp, "pkt_filter_delete",
-					BRCMF_WOWL_PKTFILTER_ID);
+		brcmf_wowl_pktfilter_del(ifp);
+		if (!ifp->wowl_pktfilter_l2only)
+			bphy_err(ifp->drvr, "firmware refused the IP wake filter: %d\n",
+				 err);
+		ifp->wowl_pktfilter_l2only = true;
+		err = brcmf_wowl_pktfilter_l2(ifp);
+		if (err)
+			goto unsupported;
+	}
+
+	err = brcmf_fil_iovar_int_set(ifp, "pkt_filter_mode", 1);
+	if (err) {
+		brcmf_wowl_pktfilter_del(ifp);
 		goto unsupported;
 	}
-	ifp->wowl_pktfilter = true;
 
 	err = brcmf_fil_iovar_int_set(ifp, "nd_ra_filter_enable", 1);
 	if (err)
