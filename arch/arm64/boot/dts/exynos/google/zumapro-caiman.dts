@@ -11,6 +11,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/clock/google,zumapro-acpm.h>
 #include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/usb/pd.h>
 #include "../exynos-pinctrl.h"
 #include "zumapro.dtsi"
 /*
@@ -426,20 +427,40 @@
 	status = "okay";
 
 	tcpc@25 {
-		compatible = "maxim,max77759-tcpci", "maxim,max33359";
+		compatible = "maxim,max77779-tcpc";
 		reg = <0x25>;
 		interrupt-parent = <&gpa8>;
-		interrupts = <3 8>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&caiman_usb_pd_irq>;
-		status = "disabled";
+		status = "okay";
 
+		/*
+		 * Sink only: no source PDOs and no vbus-supply, so the port
+		 * never drives VBUS. The sink PDOs and op-sink-microwatt are
+		 * tegu's values, not measured on caiman.
+		 */
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
-			data-role = "dual";
+			data-role = "device";
 			power-role = "sink";
-			try-power-role = "sink";
+			self-powered;
+			op-sink-microwatt = <2600000>;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					usb_con_hs: endpoint {
+						remote-endpoint = <&usb_role_sw>;
+					};
+				};
+			};
 		};
 	};
 
@@ -489,11 +510,23 @@
 		 <&cmu_hsi0 CLK_GOUT_HSI0_USB_SUSPEND>,
 		 <&cmu_hsi0 CLK_GOUT_HSI0_USB_SUBCTL>;
 	clock-names = "bus_early", "ref", "suspend", "subctl";
-	dr_mode = "peripheral";
+	/*
+	 * A role switch is only registered in OTG mode; the connector's
+	 * data-role = "device" keeps the controller a gadget.
+	 */
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	snps,dis-u2-freeclk-exists-quirk;
 	snps,usb2-gadget-lpm-disable;
 	status = "okay";
+
+	port {
+		usb_role_sw: endpoint {
+			remote-endpoint = <&usb_con_hs>;
+		};
+	};
 };
 
 &usb_hsphy {
