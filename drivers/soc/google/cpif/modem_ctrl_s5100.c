@@ -63,12 +63,12 @@ static struct modem_ctl *g_mc;
 static int s5100_poweroff_pcie(struct modem_ctl *mc, bool force_off);
 
 /*
- * Link power-down cycling hangs gs201 after thousands of cycles: while the CP
- * is online its sleep requests run the whole handshake except the PHY off.
+ * With the PHY held up across the CP's sleep requests the AP's wakeups no
+ * longer reach the CP, so keep it off until that is fixed.
  */
-static bool keep_link = true;
+static bool keep_link;
 module_param(keep_link, bool, 0644);
-MODULE_PARM_DESC(keep_link, "Keep the PCIe PHY up across the CP's sleep requests while it is online (default: on)");
+MODULE_PARM_DESC(keep_link, "Keep the PCIe PHY up across the CP's sleep requests while it is online (default: off, the CP does not answer once the link is held)");
 
 /* The CP sleeps (pcie_powered_on is false) but the PHY is still up. */
 static bool link_held;
